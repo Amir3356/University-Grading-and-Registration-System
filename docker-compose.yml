@@ -1,0 +1,266 @@
+# University Grading & Registration System: full microservices stack
+#
+#   docker compose up -d --build                         # build + start everything
+#   docker compose exec grading-service npm run seed     # first run only: create the administrator
+#   open http://localhost:8080   (API gateway via nginx: http://localhost:5000/health)
+#
+# Configuration
+#   ./.env                                   Postgres credentials + published host ports
+#   server/services/<name>-service/.env      each service's own settings (env_file)
+#   server/api-gateway/.env                  api-gateway settings (service URLs, read by config/index.js)
+# Values under `environment:` below override the .env files with Docker-network addresses.
+
+name: ugs
+
+x-service-env: &service-env
+  NODE_ENV: production
+  RUN_MIGRATIONS: "true"
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-university_grading}
+  IDENTITY_SERVICE_URL: http://identity-service:5001
+  ACADEMIC_SERVICE_URL: http://academic-service:5002
+  REGISTRATION_SERVICE_URL: http://registration-service:5003
+  GRADING_SERVICE_URL: http://grading-service:5004
+  WITHDRAWAL_SERVICE_URL: http://withdrawal-service:5005
+  COMPLAINT_SERVICE_URL: http://complaint-service:5006
+  NOTIFICATION_SERVICE_URL: http://notification-service:5007
+  REPORT_SERVICE_URL: http://report-service:5008
+  AUDIT_SERVICE_URL: http://audit-service:5009
+
+x-service: &service
+  restart: unless-stopped
+  networks: [backend]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-university_grading}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"   # host access for psql / GUI tools
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+
+  identity-service:
+    <<: *service
+    image: ugs/identity-service
+    build:
+      context: ./server/services/identity-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/identity-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  academic-service:
+    <<: *service
+    image: ugs/academic-service
+    build:
+      context: ./server/services/academic-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/academic-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+
+  registration-service:
+    <<: *service
+    image: ugs/registration-service
+    build:
+      context: ./server/services/registration-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/registration-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      academic-service:
+        condition: service_healthy
+
+  grading-service:
+    <<: *service
+    image: ugs/grading-service
+    build:
+      context: ./server/services/grading-service
+      additional_contexts:
+        shared: ./server/shared
+        seed: ./server/seed
+    env_file: ./server/services/grading-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      academic-service:
+        condition: service_healthy
+
+  withdrawal-service:
+    <<: *service
+    image: ugs/withdrawal-service
+    build:
+      context: ./server/services/withdrawal-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/withdrawal-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      grading-service:
+        condition: service_healthy
+
+  complaint-service:
+    <<: *service
+    image: ugs/complaint-service
+    build:
+      context: ./server/services/complaint-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/complaint-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      academic-service:
+        condition: service_healthy
+
+  notification-service:
+    <<: *service
+    image: ugs/notification-service
+    build:
+      context: ./server/services/notification-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/notification-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+
+  report-service:
+    <<: *service
+    image: ugs/report-service
+    build:
+      context: ./server/services/report-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/report-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      identity-service:
+        condition: service_healthy
+      academic-service:
+        condition: service_healthy
+      grading-service:
+        condition: service_healthy
+
+  audit-service:
+    <<: *service
+    image: ugs/audit-service
+    build:
+      context: ./server/services/audit-service
+      additional_contexts:
+        shared: ./server/shared
+    env_file: ./server/services/audit-service/.env
+    environment:
+      <<: *service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # API gateway, part 1: Node app (server/api-gateway) that routes each path to its service
+  api-gateway:
+    <<: *service
+    image: ugs/api-gateway
+    build:
+      context: ./server/api-gateway
+      dockerfile: Dockerfile
+    env_file: ./server/api-gateway/.env
+    environment:
+      NODE_ENV: production
+      IDENTITY_SERVICE_URL: http://identity-service:5001
+      ACADEMIC_SERVICE_URL: http://academic-service:5002
+      REGISTRATION_SERVICE_URL: http://registration-service:5003
+      GRADING_SERVICE_URL: http://grading-service:5004
+      WITHDRAWAL_SERVICE_URL: http://withdrawal-service:5005
+      COMPLAINT_SERVICE_URL: http://complaint-service:5006
+      NOTIFICATION_SERVICE_URL: http://notification-service:5007
+      REPORT_SERVICE_URL: http://report-service:5008
+      AUDIT_SERVICE_URL: http://audit-service:5009
+    depends_on:
+      identity-service:
+        condition: service_healthy
+      academic-service:
+        condition: service_healthy
+      registration-service:
+        condition: service_healthy
+      grading-service:
+        condition: service_healthy
+      withdrawal-service:
+        condition: service_healthy
+      complaint-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+      report-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+
+  # API gateway, part 2: nginx, the public entry point (rate limiting, WebSocket, JSON errors)
+  api-gateway-nginx:
+    <<: *service
+    image: ugs/api-gateway-nginx
+    build:
+      context: ./server/api-gateway
+      dockerfile: Dockerfile.nginx
+    ports:
+      - "${GATEWAY_HOST_PORT:-5000}:5000"
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+
+  client:
+    image: ugs/client
+    restart: unless-stopped
+    build:
+      context: ./client
+    ports:
+      - "${CLIENT_HOST_PORT:-8080}:80"
+    depends_on:
+      api-gateway-nginx:
+        condition: service_healthy
+    networks: [backend]
+
+networks:
+  backend:
+
+volumes:
+  pgdata:

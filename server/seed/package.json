@@ -1,0 +1,18 @@
+{
+  "name": "@ugs/seed",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Seeds the shared UGS database (roles, permissions, administrator)",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "seed": "node index.js"
+  },
+  "dependencies": {
+    "@ugs/shared": "file:../shared",
+    "bcryptjs": "^3.0.3"
+  }
+}

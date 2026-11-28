@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { pool, withTransaction } from '../config/database.js';
+import { pool, withTransaction } from '@ugs/shared/config/database.js';
 
 // System Roles and Permissions
 const rolesData = [

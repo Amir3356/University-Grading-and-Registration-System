@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1
+# UGS API Gateway: nginx, the public entry point (port 5000).
+#
+#   docker build -f Dockerfile.nginx -t ugs/api-gateway-nginx .
+
+FROM nginx:1.27-alpine
+
+RUN rm -f /etc/nginx/conf.d/default.conf
+COPY nginx.conf /etc/nginx/nginx.conf
+COPY upstream.docker.conf /etc/nginx/upstream.conf
+
+EXPOSE 5000
+STOPSIGNAL SIGQUIT
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
+  CMD wget -qO- http://127.0.0.1:5000/nginx-health >/dev/null || exit 1

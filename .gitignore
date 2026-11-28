@@ -1,0 +1,5 @@
+# Environment files (each folder keeps a committed .env.example)
+.env
+.env.*
+!.env.example
+node_modules/

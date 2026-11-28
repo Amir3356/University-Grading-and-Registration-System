@@ -1,0 +1,17 @@
+{
+  "name": "@ugs/api-gateway",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "API gateway app: routes /api/v1 and /ws to the microservices (runs behind nginx)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.8",
+    "express": "^5.3.0",
+    "morgan": "^1.12.1"
+  }
+}

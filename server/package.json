@@ -1,33 +1,35 @@
 {
-  "name": "server",
-  "version": "1.0.0",
-  "description": "",
+  "name": "ugs-server",
+  "version": "2.0.0",
+  "private": true,
+  "description": "University Grading & Registration System: microservices behind an nginx + Node API gateway",
   "type": "module",
+  "workspaces": [
+    "shared",
+    "seed",
+    "api-gateway",
+    "services/identity-service",
+    "services/academic-service",
+    "services/registration-service",
+    "services/grading-service",
+    "services/withdrawal-service",
+    "services/complaint-service",
+    "services/notification-service",
+    "services/report-service",
+    "services/audit-service"
+  ],
   "scripts": {
-    "start": "node server.js",
     "predev": "node scripts/free-port.js",
-    "dev": "nodemon server.js",
-    "migrate": "node-pg-migrate up",
-    "migrate:down": "node-pg-migrate down",
-    "migrate:create": "node-pg-migrate create -m sql",
-    "seed": "node seed/index.js"
+    "dev": "node scripts/run-all.js --watch",
+    "start": "node scripts/run-all.js",
+    "migrate": "node scripts/migrate-all.js up",
+    "migrate:baseline": "node scripts/migrate-all.js up --fake",
+    "seed": "node seed/index.js",
+    "gateway:build": "docker build -f api-gateway/Dockerfile.nginx -t ugs/api-gateway-nginx api-gateway",
+    "gateway": "npm run gateway:build && docker run --rm --name ugs-api-gateway-nginx --network host -v \"$PWD/api-gateway/upstream.local.conf:/etc/nginx/upstream.conf:ro\" ugs/api-gateway-nginx"
   },
   "dependencies": {
-    "@casl/ability": "^7.0.2",
-    "bcryptjs": "^3.0.3",
-    "cookie-parser": "^1.4.7",
-    "cors": "^2.8.6",
     "dotenv": "^18.0.8",
-    "express": "^5.3.0",
-    "helmet": "^8.3.0",
-    "jsonwebtoken": "^9.0.3",
-    "morgan": "^1.12.1",
-    "node-pg-migrate": "^9.0.0",
-    "pg": "^8.23.1",
-    "ws": "^8.22.0",
-    "zod": "^4.6.7"
-  },
-  "devDependencies": {
-    "nodemon": "^3.1.14"
+    "@ugs/shared": "file:shared"
   }
 }

@@ -1,0 +1,16 @@
+{
+  "name": "@ugs/report-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reports, transcripts and teacher/student workspaces (read-only, owns no tables)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "@ugs/shared": "file:../../shared",
+    "express": "^5.3.0"
+  }
+}

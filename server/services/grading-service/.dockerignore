@@ -1,0 +1,11 @@
+# Keep the image small and free of secrets
+node_modules
+npm-debug.log*
+*.log
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore
+.git
+coverage

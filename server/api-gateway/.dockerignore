@@ -1,0 +1,9 @@
+# Shared by Dockerfile (Node app) and Dockerfile.nginx
+node_modules
+npm-debug.log*
+*.log
+.env
+.env.*
+!.env.example
+upstream.local.conf
+.dockerignore

@@ -1,0 +1,20 @@
+{
+  "name": "@ugs/academic-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Departments, programs, courses, curriculum, academic calendar, lookups",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "migrate": "node-pg-migrate up -m migrations -t pgmigrations_academic --envPath .env --advisory-lock-mode wait",
+    "migrate:down": "node-pg-migrate down -m migrations -t pgmigrations_academic --envPath .env --advisory-lock-mode wait"
+  },
+  "dependencies": {
+    "@ugs/shared": "file:../../shared",
+    "express": "^5.3.0",
+    "zod": "^4.6.7",
+    "node-pg-migrate": "^9.0.0"
+  }
+}

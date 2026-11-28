@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1
+# report-service
+#
+# Build context: this folder. The shared library comes from a named build context:
+#   shared = server/shared
+# Build with Docker Compose (see docker-compose.yml) or:
+#   docker build --build-context shared=../../shared -t ugs/report-service .
+
+FROM node:24-alpine AS deps
+WORKDIR /app
+COPY --from=shared . ./shared
+WORKDIR /app/services/report-service
+COPY package.json ./
+# --install-links copies the local @ugs/* packages into node_modules (no symlinks in the image)
+RUN npm install --omit=dev --install-links --no-audit --no-fund
+
+FROM node:24-alpine
+ENV NODE_ENV=production
+WORKDIR /app/services/report-service
+COPY --from=deps /app/services/report-service/node_modules ./node_modules
+COPY . .
+USER node
+EXPOSE 5008
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.REPORT_SERVICE_PORT||5008)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+# report-service owns no tables, so there are no migrations to run
+CMD ["node", "server.js"]

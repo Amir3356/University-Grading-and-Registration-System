@@ -5,191 +5,150 @@ A modern, full-stack Academic Information, Semester Registration, and Grade Gove
 
 ---
 
-## System Architecture: Monolithic Architecture
+## System Architecture: Microservices Architecture
 
-The University Grading and Registration System is built following a **Monolithic System Architecture**. The entire backend application runs as a unified, cohesive Node.js/Express service hosting all core academic domains, paired with a specialized single-page client application and a centralized relational database.
-
-### Why Monolithic Architecture?
-- **Unified Academic Domain Engine**: All core university sub-domains—Authentication, Academic Taxonomy, Calendar, Course Offerings, Semester Registration, Continuous Assessments, Gradebook, Multi-Stage Approvals, GPA Calculation, Transcripts, Withdrawals, Grievances, and Audit Logging—coexist within a single integrated codebase.
-- **Single Database with Strong ACID Guarantees**: All business domains interact directly with a single centralized PostgreSQL database (`university_grading`). Multi-entity operations (e.g. approving a university-wide withdrawal that cascades across enrollments, final grades, and student status, or publishing final grades that updates submissions, gradebooks, and generates student notifications) execute within single ACID transactions (`BEGIN ... COMMIT / ROLLBACK`) without requiring distributed transaction protocols (such as Two-Phase Commit or Saga patterns).
-- **In-Process Communication**: Communication between modules (e.g., the grade submission workflow directly invoking the audit logger, gradebook service, and notification service) occurs synchronously in-memory, eliminating inter-service network latency, serialization overhead, and network partitioning failures.
-- **Centralized Security & Governance**: A uniform security perimeter—including Helmet HTTP headers, input sanitization, sliding-window rate limiters, CASL attribute-based authorization, and centralized error handling—guards all entry points consistently.
-- **Unified Runtime & Colocated WebSocket Server**: The REST API and native WebSocket real-time broadcast engine (`ws`) run colocated within the same Express process, sharing server ports, database connection pools, and lifecycle management.
+The backend is split into **nine independently deployable Node.js/Express microservices** behind a single **nginx API Gateway**. Each service owns one bounded context of the university domain, its own layered code (routes → controllers → services → repositories), its own models, and the migrations for the tables it owns. The React client still talks to one address (`http://localhost:5000/api/v1` and `/ws`), so the frontend did not change.
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                   Vite + React 19 Client (SPA)                        │
-│   • Presentation Layer: Role-Based Feature Modules & UI Components    │
-│   • Client State & API Adapters (Axios, Centralized Stores, Lookups)   │
-│   • Vector PDF Engine (jsPDF & jspdf-autotable)                       │
-│   • Native WebSocket Client with Automatic Reconnection & Heartbeat    │
 └───────────────────────────────────▲────────────────────────────────────┘
-                                    │ HTTP REST (JSON) / WebSocket WS (Port 5000)
+                                    │ HTTP REST /api/v1  ·  WebSocket /ws
 ┌───────────────────────────────────▼────────────────────────────────────┐
-│               Node.js & Express 5 Monolithic API Server                │
-│ ┌────────────────────────────────────────────────────────────────────┐ │
-│ │ Middleware Layer: Helmet, CORS, RateLimiter, JWT Auth, CASL RBAC   │ │
-│ ├────────────────────────────────────────────────────────────────────┤ │
-│ │ Routing Layer (server/routes/): 17 Modular Route Definitions       │ │
-│ ├────────────────────────────────────────────────────────────────────┤ │
-│ │ Controller Layer (server/controllers/): Request / Response Handlers│ │
-│ ├────────────────────────────────────────────────────────────────────┤ │
-│ │ Service Layer (server/services/): Business Logic & Workflows        │ │
-│ ├────────────────────────────────────────────────────────────────────┤ │
-│ │ Repository Layer (server/repositories/): Data Access & SQL Queries │ │
-│ ├────────────────────────────────────────────────────────────────────┤ │
-│ │ Colocated Services: WebSocket Event Broadcaster & Audit Logger     │ │
-│ └────────────────────────────────────────────────────────────────────┘ │
-└───────────────────────────────────▲────────────────────────────────────┘
-                                    │ Connection Pool (pg) & ACID Transactions
-┌───────────────────────────────────▼────────────────────────────────────┐
-│                     PostgreSQL 16 Database                             │
-│   • 36 Normalized Relational Tables + Migration Tracking               │
-│   • Strict Foreign Keys (CASCADE / RESTRICT / SET NULL) & CHECK Guards  │
-│   • Native Database Triggers: Immutable Audit Log Enforcement          │
-│   • Partial & Compound Indexes on Filter and Foreign Key Columns       │
+│  API Gateway (server/api-gateway)                                      │
+│  ┌──────────────────────────────────────────────────────────────────┐  │
+│  │ nginx: public entry point, port 5000                             │  │
+│  │ per-IP rate limiting · WebSocket upgrade · JSON errors · real IP │  │
+│  └────────────────────────────────┬─────────────────────────────────┘  │
+│  ┌────────────────────────────────▼─────────────────────────────────┐  │
+│  │ api-gateway Node app, port 4000                                  │  │
+│  │ config/index.js (service URLs) · routes/ → controllers/ (proxy)  │  │
+│  │ aggregated /health · X-Request-ID · /internal/* never exposed    │  │
+│  └──────────────────────────────────────────────────────────────────┘  │
+└──┬──────┬──────┬──────┬──────┬──────┬──────┬──────┬──────┬────────────┘
+   ▼      ▼      ▼      ▼      ▼      ▼      ▼      ▼      ▼
+ identity academic registration grading withdrawal complaint notification report audit
+  :5001   :5002     :5003      :5004    :5005      :5006      :5007      :5008  :5009
+   │        │         │          │        │          │       (WebSocket)   │      │
+   │        └── internal RPC (POST /internal/rpc/:fn) ─┘          ▲          │      │
+   │                                                              │ events   │      │
+   │   every service ── event bus (POST /internal/events) ────────┘          │      │
+   ▼                                                                          ▼      ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│          PostgreSQL 16  (university_grading, shared database)          │
+│   each service migrates only the tables it owns                         │
+│   (migration history table: pgmigrations_<service>)                     │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+### Services and ownership
+
+| Service | Port | Public routes (`/api/v1/...`) | Tables owned (migrations) |
+| :--- | :--- | :--- | :--- |
+| **identity-service** | 5001 | `/auth`, `/users`, `/students`, `/teachers` | `roles`, `role_permissions`, `users`, `refresh_tokens` |
+| **academic-service** | 5002 | `/departments`, `/programs`, `/courses`, `/academic-calendar`, `/academic-years`, `/semesters`, `/lookups` | `departments`, `programs`, `courses`, `program_courses`, `teachers`, `students`, `academic_years`, `semesters` |
+| **registration-service** | 5003 | `/registration-periods`, `/semester-registrations`, `/student/registrations` | `registration_types`, `registration_periods`, `registration_period_types`, `semester_registrations` |
+| **grading-service** | 5004 | `/offerings`, `/assessments`, `/grade-submissions`, `/grading`, `/settings`, `/system` | `course_offerings`, `course_enrollments`, `assessments`, `assessment_scores`, `grade_scales`, `grade_scale_entries`, `final_grades`, `grade_submissions`, `grade_submission_reviews`, `department_assessment_templates`, `university_settings`, `academic_policies`, `policy_excluded_courses` |
+| **withdrawal-service** | 5005 | `/withdrawal-requests`, `/student/withdrawal-requests` | `withdrawal_reason_categories`, `withdrawal_requests`, `withdrawal_clearances` |
+| **complaint-service** | 5006 | `/complaints`, `/student/complaints`, `/teacher/complaints` | `complaints` |
+| **notification-service** | 5007 | `/notifications`, `/announcements`, WebSocket `/ws` | `notifications`, `announcements` |
+| **report-service** | 5008 | `/reports`, `/students/:id/transcript`, `/students/:id/performance`, `/teacher/*`, `/student/*` (workspaces) | none (read-only) |
+| **audit-service** | 5009 | `/audit` | `audit_logs` (+ immutability trigger) |
+
+### How the services communicate
+- **API gateway = nginx + Node app** (`server/api-gateway/`):
+  - **nginx** (`nginx.conf`, `Dockerfile.nginx`) is the public entry point on port 5000. It limits each client IP to about 1000 requests per 15 minutes, upgrades `/ws` WebSocket connections, forwards the real client IP, and returns JSON errors (429, 503, 504, 404). It sends `/api/`, `/ws` and `/health` to the Node app. Its upstream address is in `upstream.docker.conf` (Docker) or `upstream.local.conf` (local).
+  - **The Node app** (`server.js`, `app.js`, `Dockerfile`) decides which service receives each request. `config/index.js` holds every service URL. Each `routes/<service>.routes.js` claims that service's paths, and `routes/index.js` mounts them in order (first match wins, so `/student/registrations` goes to registration-service before `/student` goes to report-service). `controllers/` streams requests to the service (`proxy.controller.js`), proxies the WebSocket to notification-service (`websocket.controller.js`) and reports the health of every service (`health.controller.js`). `middleware/` adds an `X-Request-ID`, logging, the JSON 404 and the error handler.
+  - A service that is down gets a JSON 503 within 5 s (`CONNECT_TIMEOUT_MS`). Slow responses are allowed up to 30 s (`PROXY_TIMEOUT_MS`).
+  - Any `X-Internal-Key` header sent from outside is removed.
+- **Internal RPC**: when a service needs data owned by another (e.g. report-service needs the grade scale from grading-service), it calls `POST /internal/rpc/:fn` on the owner through `@ugs/shared/rpc/clients.js`. Each owner whitelists what it publishes in `routes/internalRoutes.js`. Errors keep their original status and `kind`.
+- **Event bus**: real-time events (`OFFERING_UPDATED`, `AUDIT_LOG_CREATED`, …) are published with `broadcastEvent()` from `@ugs/shared/events/eventBus.js`. They are sent to notification-service, which pushes them to every WebSocket client.
+- **Internal security**: `/internal/*` endpoints require the `X-Internal-Key` header (`INTERNAL_API_KEY`) and are never proxied by the gateway.
+- **Shared database**: the 36-table schema has foreign keys across every domain, and many workflows run inside one ACID transaction (for example, a withdrawal approval that updates enrollments, grades and student status together). To keep those guarantees, all services use the same PostgreSQL database. Each service writes and migrates only its own tables. Splitting into one database per service is a possible next step, but it would need sagas in place of these transactions.
+- **Audit trail**: `logAudit()` (shared) writes to `audit_logs` inside the caller's own transaction, then publishes `AUDIT_LOG_CREATED`. audit-service serves the read side.
+
 ---
 
-## Code Organization: Layered-Based Project Structure
+## Code Organization: Per-Service Layered Structure
 
-The codebase is organized according to a strict **Layered (N-Tier) Architectural Pattern**, establishing clear separation of concerns, high maintainability, and predictable unidirectional data flow.
-
-### 1. Architectural Layers & Responsibilities
+Every microservice keeps the same **Layered (N-Tier) pattern** the system has always used:
 
 ```
-  Client Request (HTTP / WS)
-              │
-              ▼
-  ┌───────────────────────┐
-  │   Middleware Layer    │  Security guards, Rate limiting, JWT verification, CASL RBAC, Input sanitization
-  └───────────┬───────────┘
-              │
-              ▼
-  ┌───────────────────────┐
-  │     Routing Layer     │  server/routes/*.js — URL routing, HTTP verb matching, Zod validation binding
-  └───────────┬───────────┘
-              │
-              ▼
-  ┌───────────────────────┐
-  │   Controller Layer    │  server/controllers/*.js — Extracts params/body, coordinates services, formats JSON
-  └───────────┬───────────┘
-              │
-              ▼
-  ┌───────────────────────┐
-  │     Service Layer     │  server/services/*.js — Core business logic, domain rules, authorization scope checks
-  └───────────┬───────────┘
-              │
-              ▼
-  ┌───────────────────────┐
-  │   Repository Layer    │  server/repositories/*.js — Direct parameterized SQL queries, joins, and transactions
-  └───────────┬───────────┘
-              │
-              ▼
-  ┌───────────────────────┐
-  │   Persistence Layer   │  PostgreSQL 16 — Relational schema, integrity constraints, triggers, indexes
-  └───────────────────────┘
+  Gateway ─► routes/ ─► middleware/ ─► controllers/ ─► services/ ─► repositories/ ─► PostgreSQL
+                                                                         ▲
+                                                           models/ (table schema)
+                                                           migrations/ (owned tables)
 ```
 
-1. **Routing & Transport Layer (`server/routes/`)**:
-   Defines RESTful API route endpoints mounted under `/api/v1`. Binds authentication (`authenticate`), role-based authorization (`requireRoles`), rate limiters, and schema validators to specific route handlers.
-2. **Controller Layer (`server/controllers/`)**:
-   Handles incoming HTTP requests and formats outgoing HTTP responses. Extracts route parameters (`req.params`), query strings (`req.query`), and validated payloads (`req.body`). Delegates execution to the corresponding domain service and returns uniform JSON responses.
-3. **Service / Business Logic Layer (`server/services/`)**:
-   Contains core institutional business rules and cross-entity workflows. Enforces tenancy and departmental boundaries (e.g. verifying a teacher is assigned to an offering or ensuring a department head only approves submissions from their own department), coordinates multiple repositories, manages transactions, and triggers audit log entries.
-4. **Repository / Data Access Layer (`server/repositories/`)**:
-   Encapsulates all direct database communication. Executes parameterized SQL statements, performs complex multi-table joins, handles pagination cursors, and coordinates database transactions via `withTransaction(client)`.
-5. **Database / Persistence Layer (`server/migrations/`)**:
-   PostgreSQL 16 schema managed via classified migrations (`001` through `015`). Defines tables, primary/foreign keys, domain `CHECK` constraints, partial indexes, and database triggers.
-6. **Cross-Cutting Concerns**:
-   - `server/middleware/`: Security headers (`helmetSecurity`), sliding-window rate limiting (`apiRateLimiter`, `authRateLimiter`), input sanitization (`sanitizeInputs`), centralized error handling (`errorHandler`), and CASL abilities (`authorize.js`).
-   - `server/validators/`: Zod schemas providing boundary validation for request bodies, query parameters, and route parameters.
-   - `server/config/`: PostgreSQL connection pool wrapper (`database.js`) and native WebSocket server (`websocket.js`).
-   - `server/utils/`: Reusable helpers for JWT verification, password hashing, unique ID generation, GPA calculations, audit logging, and custom error classes.
+1. **Routes (`routes/`)**: URL routing, HTTP verbs, Zod validation binding. `routes/index.js` mounts the service's routers under `/api/v1`; `routes/internalRoutes.js` lists the functions published to other services.
+2. **Middleware (`middleware/`)**: each service's own entry point to JWT authentication, CASL authorization (`requireAbility`, `requireRoles`, `enforceDeptScope`) and validation. Rate limiting happens once, in the nginx API gateway. Shared implementations come from `@ugs/shared`, plus any middleware specific to that service.
+3. **Controllers (`controllers/`)**: read params/body, call services, format JSON, publish real-time events.
+4. **Services (`services/`)**: business rules, department scoping, transactions, audit logging.
+5. **Repositories (`repositories/`)**: parameterized SQL, joins, pagination, `withTransaction(client)`.
+6. **Models (`models/`)**: one file per owned table (table name, primary key, columns, referenced tables, JSDoc row type), derived from the migrations.
+7. **Migrations (`migrations/`)**: SQL migrations for the owned tables, recorded in `pgmigrations_<service>`.
 
 ---
 
 ### 2. Physical Directory Layout
 
-#### Backend Monolith (`server/`)
+#### Backend Microservices (`server/`)
 ```
 server/
-├── app.js                          # Express application setup, security middleware, and route mounting
-├── server.js                       # HTTP server entry point, database connection test, and graceful shutdown
-├── config/
-│   ├── database.js                 # PostgreSQL connection pool (pg.Pool) and withTransaction helper
-│   └── websocket.js                # Native WebSocket server (ws) and event broadcasting engine
-├── routes/                         # Layer 1: HTTP REST Route Definitions (/api/v1)
-│   ├── index.js                    # Master route aggregator mounting all domain routers
-│   ├── academicRoutes.js           # Departments, Programs, Courses, Calendar, Semesters
-│   ├── assessmentRoutes.js         # Course assessments and mark releases
-│   ├── auditRoutes.js              # Centralized audit trail query endpoints
-│   ├── authRoutes.js               # Login, token refresh, logout, profile, password change
-│   ├── complaintRoutes.js          # Student grievances and faculty resolutions
-│   ├── gradingRoutes.js            # Grade scales and academic grading policies
-│   ├── lookupRoutes.js             # Cached reference data (departments, semesters, years)
-│   ├── notificationRoutes.js       # In-app notifications and broadcast announcements
-│   ├── offeringRoutes.js           # Section offerings, enrollments, and performance
-│   ├── registrationRoutes.js       # Registration periods and semester registrations
-│   ├── reportRoutes.js             # Dashboards, course results, missing grades, GPA rosters
-│   ├── settingsRoutes.js           # University identity settings and system backups
-│   ├── submissionRoutes.js         # Grade submission review and approval workflows
-│   ├── userRoutes.js               # User management, account provisioning, status toggles
-│   ├── withdrawalRoutes.js         # Student withdrawal requests and clearance management
-│   └── workspaceRoutes.js          # Role-dedicated workspaces for teachers and students
-├── controllers/                    # Layer 2: HTTP Request / Response Controllers
-│   ├── academicController.js       ├── assessmentController.js
-│   ├── auditController.js          ├── authController.js
-│   ├── complaintController.js       ├── gradebookController.js
-│   ├── lookupController.js         ├── notificationController.js
-│   ├── offeringController.js       ├── registrationController.js
-│   ├── reportController.js         ├── settingsController.js
-│   ├── submissionController.js     ├── userController.js
-│   ├── withdrawalController.js     └── workspaceController.js
-├── services/                       # Layer 3: Business Logic & Institutional Workflows
-│   ├── academicService.js          ├── assessmentService.js
-│   ├── auditService.js             ├── authService.js
-│   ├── complaintService.js         ├── gradebookService.js
-│   ├── lookupService.js            ├── notificationService.js
-│   ├── offeringService.js          ├── registrationService.js
-│   ├── reportService.js            ├── settingsService.js
-│   ├── submissionService.js        ├── userService.js
-│   ├── withdrawalService.js        └── workspaceService.js
-├── repositories/                   # Layer 4: Direct SQL Queries & Database Access
-│   ├── academicRepository.js       ├── assessmentRepository.js
-│   ├── auditRepository.js          ├── calendarRepository.js
-│   ├── complaintRepository.js      ├── courseRepository.js
-│   ├── departmentRepository.js     ├── gradebookRepository.js
-│   ├── lookupRepository.js         ├── notificationRepository.js
-│   ├── offeringRepository.js       ├── programRepository.js
-│   ├── registrationRepository.js   ├── reportRepository.js
-│   ├── settingsRepository.js       ├── submissionRepository.js
-│   ├── userRepository.js           ├── withdrawalRepository.js
-│   └── workspaceRepository.js
-├── middleware/                     # Cross-Cutting: Security, Auth & Pipelines
-│   ├── auth.js                     # Dual-token JWT verification and user context injection
-│   ├── authorize.js                # CASL attribute-based and role-based authorization
-│   ├── errorHandler.js             # Standardized API error responses and Postgres error mapping
-│   ├── rateLimiter.js              # Sliding-window in-memory rate limiting
-│   ├── security.js                 # Helmet security headers and input sanitization
-│   └── validate.js                 # Zod schema validation middleware
-├── validators/                     # Request Validation Schemas (Zod)
-│   ├── academicValidator.js        ├── authValidator.js
-│   ├── gradeValidator.js           ├── offeringValidator.js
-│   ├── userValidator.js            └── withdrawalValidator.js
-├── utils/                          # Common Utilities & Business Algorithms
-│   ├── auditLogger.js              # Structured audit log recorder
-│   ├── errors.js                   # Typed AppError hierarchy
-│   ├── gpaCalculator.js            # SGPA, CGPA, and Academic Standing algorithms
-│   ├── idGenerator.js              # Secure ID and temporary password generators
-│   ├── jwt.js                      # Token signing, verification, and expiration config
-│   ├── password.js                 # Bcrypt hashing and comparison helpers
-│   └── response.js                 # Consistent JSON response formatters
-├── migrations/                     # Database Schema Migrations (001 - 015)
-└── seed/                           # Initial Seed Script (seed/index.js)
+├── package.json                    # npm workspaces root: dev/start all, migrate all, seed
+├── .env                            # optional shared fallback config for local development
+├── api-gateway/                    # API Gateway: nginx (port 5000) in front of a Node app (port 4000)
+│   ├── config/index.js             # service URLs (IDENTITY ... AUDIT), ports, timeouts
+│   ├── routes/                     # index.js + one <service>.routes.js per microservice
+│   ├── middleware/                 # requestLogger (X-Request-ID), notFound, errorHandler, index
+│   ├── controllers/                # proxy, websocket (/ws), health (all services)
+│   ├── app.js  server.js           # Express app + HTTP server (WebSocket upgrades)
+│   ├── package.json                # @ugs/api-gateway
+│   ├── .env  .env.example          # API_GATEWAY_PORT, timeouts, *_SERVICE_URL
+│   ├── Dockerfile  .dockerignore   # Node app image
+│   ├── nginx.conf  Dockerfile.nginx  # nginx: rate limit, WebSocket, JSON errors → Node app
+│   └── upstream.docker.conf  upstream.local.conf  # where nginx finds the Node app
+├── shared/                         # @ugs/shared library used by every service
+│   ├── config/                     # env.js, database.js (pg pool, withTransaction), services.js (registry)
+│   ├── middleware/                 # auth, authorize (CASL), validate, security, errorHandler, internalAuth
+│   ├── utils/                      # errors, jwt, password, idGenerator, gpaCalculator, response, auditLogger, auditWriter
+│   ├── events/eventBus.js          # broadcastEvent() → notification-service
+│   ├── rpc/                        # rpcServer, rpcClient, clients (service-to-service calls)
+│   └── bootstrap/                  # createServiceApp(), startService()
+├── services/
+│   ├── identity-service/
+│   │   ├── app.js  server.js  package.json
+│   │   ├── Dockerfile  .dockerignore   # container image for this service
+│   │   ├── .env  .env.example          # this service's configuration (.env is git-ignored)
+│   │   ├── routes/                 # authRoutes, userRoutes, index, internalRoutes
+│   │   ├── middleware/             # index.js (auth, RBAC, validation)
+│   │   ├── controllers/            # authController, userController
+│   │   ├── services/               # authService, userService
+│   │   ├── models/                 # Role, RolePermission, User, RefreshToken
+│   │   ├── repositories/           # userRepository
+│   │   ├── validators/             # authValidator, userValidator
+│   │   └── migrations/             # 001_auth_identity, 009_user_created_by
+│   ├── academic-service/           # academic + lookup routes/controllers/services,
+│   │                               # department/program/course/calendar/lookup repositories,
+│   │                               # migrations 002, 003_academic_calendar, 012
+│   ├── registration-service/       # registration layer, migrations 003_registration, 010, 011
+│   ├── grading-service/            # offering, assessment, gradebook, submission, settings layers,
+│   │                               # migrations 004, 005, 008, 013
+│   ├── withdrawal-service/         # withdrawal layer, migration 006
+│   ├── complaint-service/          # complaint layer, migration 014
+│   ├── notification-service/       # notification layer + config/websocket.js, migration 007
+│   ├── report-service/             # report + workspace layers (read-only, no migrations)
+│   └── audit-service/              # audit layer, migration 015
+├── scripts/
+│   ├── run-all.js                  # start every service + the api-gateway Node app (--watch for dev)
+│   ├── migrate-all.js              # run each service's migrations in dependency order
+│   └── free-port.js                # free ports 5000–5009 before dev
+└── seed/                           # @ugs/seed: seeds the shared database
 ```
+
+At the repository root, `docker-compose.yml` runs the full stack. The root `.env` holds the Postgres credentials and published ports. `client/` has its own `Dockerfile` (Vite build served by nginx), `nginx.conf`, `.dockerignore` and `.env`.
+
+Every service folder has the same layout: `Dockerfile`, `.dockerignore`, `.env`/`.env.example`, `app.js`, `server.js`, `package.json`, `routes/`, `middleware/`, `controllers/`, `services/`, `models/`, `repositories/`, `migrations/` (and `validators/` where it validates request bodies).
 
 #### Frontend Client Application (`client/`)
 ```
@@ -553,8 +512,11 @@ The system implements a rigid three-stage governance workflow to ensure academic
   - 100% of database interactions utilize parameterized SQL queries (`$1, $2, ...`), completely eliminating SQL Injection vulnerabilities.
   - Request payloads validated at route boundaries using strict `Zod` schemas before hitting controllers.
 - **Rate Limiting & Abuse Prevention**:
-  - Sliding-window in-memory rate limiting applied to authentication routes (`/api/v1/auth/login`) to mitigate brute-force credential stuffing.
-  - Global API rate limiting on `/api/*` endpoints with standard rate limit response headers (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`).
+  - All rate limiting is enforced by nginx at the API gateway (`server/api-gateway/nginx.conf`), keyed on the real client IP, before a request reaches any Node process:
+    - **Login** (`/api/v1/auth/login`): 15 attempts per IP, then 1 more per minute, to stop brute-force credential stuffing.
+    - **All API calls** (`/api/*`): about 1000 requests per 15 minutes per IP.
+  - Rejected requests get HTTP 429 with a `Retry-After` header and a JSON error body.
+  - Counters live in nginx memory. Move them to Redis only if you run more than one gateway instance.
 - **Authorization Attribute Verification**:
   - Controller and repository checks enforce tenant/department boundaries. Teachers cannot inspect gradebooks of courses they do not instruct; Department Heads cannot approve submissions outside their department.
 
@@ -562,7 +524,7 @@ The system implements a rigid three-stage governance workflow to ensure academic
 
 ### 2.2 Performance & Responsiveness
 - **Database Connection Pooling**:
-  - Native PostgreSQL client pool (`pg.Pool`) configured with configurable maximum connections (`DB_POOL_MAX`, default: 20).
+  - Native PostgreSQL client pool (`pg.Pool`) configured with configurable maximum connections (`DB_POOL_MAX`, default: 10 per service).
   - Idle connection timeout (`10,000ms`) and acquisition timeout (`5,000ms`) prevent pool exhaustion and thread starvation.
   - Execution duration monitoring: Automatically warns on slow database queries exceeding 250ms in development mode.
 - **Database Indexing Strategy**:
@@ -654,7 +616,7 @@ The system database (`university_grading`) comprises **36 domain tables**:
 
 ## 4. Real-Time WebSocket Event Architecture
 
-The system coordinates real-time synchronization between clients via WebSocket (`/ws`):
+The system coordinates real-time synchronization between clients via WebSocket (`/ws`). Any service publishes events through the shared event bus; notification-service delivers them to connected clients through the gateway:
 
 | Broadcast Event | Trigger Condition | Intended Client Reaction |
 | :--- | :--- | :--- |
@@ -693,9 +655,8 @@ cd server
 npm install
 ```
 
-Configure `server/.env`:
+Each service has its own `.env` (copy `.env.example` in each `server/services/<name>-service/`). Values a service does not set fall back to the optional `server/.env`, shown here:
 ```env
-PORT=5000
 NODE_ENV=development
 
 DB_HOST=localhost
@@ -703,7 +664,7 @@ DB_PORT=5432
 DB_USER=postgres
 DB_PASSWORD=YOUR_POSTGRES_PASSWORD
 DB_NAME=university_grading
-DB_POOL_MAX=20
+DB_POOL_MAX=10                 # per service process (9 services share Postgres max_connections)
 
 JWT_SECRET=ugs_access_secret_production_key_2026
 JWT_REFRESH_SECRET=ugs_refresh_secret_production_key_2026
@@ -711,18 +672,46 @@ JWT_EXPIRES_IN=900
 JWT_REFRESH_EXPIRES_IN=604800
 
 CORS_ORIGIN=http://localhost:5173
+
+# Service-to-service secret (required in production)
+INTERNAL_API_KEY=change_me_to_a_long_random_string
+
+# Optional overrides, per service: <NAME>_SERVICE_PORT / <NAME>_SERVICE_URL
+# e.g. GRADING_SERVICE_PORT=5004, GRADING_SERVICE_URL=http://grading:5004
 ```
 
 Run database migrations and seed the initial administrator:
 ```bash
-npm run migrate    # Applies SQL migrations 001 through 015
+npm run migrate    # Runs each service's migrations in dependency order
 npm run seed       # Seeds roles, permissions, and primary Administrator (Amir)
 ```
 
-Start the backend server:
+> **Upgrading a database created by the monolith?** Its tables already exist, so run
+> `npm run migrate:baseline` once, then `npm run migrate`. The baseline records the monolith's
+> migrations (001-015) as applied without running them; `migrate` then applies only the newer ones.
+
+Migrations also install the reference data a new system needs:
+- **Default grading scale** (grading-service `016`): A = 90-100 (4.0) down to F = 0-49.99. It is installed only when no scale is active, so a scale an admin already saved is kept. Change it on the Grading Policies page.
+- **Withdrawal reason categories** (withdrawal-service `016`): personal or family, financial, medical, academic, work or employment, relocation or transfer, other. Existing categories are left untouched.
+
+Start the backend:
 ```bash
-npm run dev        # Starts server on http://localhost:5000 with nodemon
+npm run dev        # Starts all 9 services (5001-5009) + the api-gateway Node app (4000), restarting on change
+npm start          # Same, without file watching
 ```
+
+Start nginx, the public entry point of the API gateway (needs Docker; runs on the host network with `server/api-gateway/upstream.local.conf`):
+```bash
+npm run gateway    # http://localhost:5000
+```
+
+Run or migrate a single service:
+```bash
+npm run dev -w @ugs/grading-service
+npm run migrate -w @ugs/grading-service
+```
+
+Check the gateway and every service with `curl http://localhost:5000/health`.
 
 ### 3. Frontend Client Setup
 In a separate terminal, navigate to the `client` directory:
@@ -735,6 +724,45 @@ Start the Vite development server:
 ```bash
 npm run dev        # Starts client on http://localhost:5173
 ```
+
+### 4. Run Everything with Docker (recommended)
+Every microservice, the api-gateway and the client has its own `Dockerfile`, `.dockerignore` and `.env`. The api-gateway folder also has `Dockerfile.nginx` for its nginx entry point.
+The root `docker-compose.yml` runs the whole system together with PostgreSQL.
+
+```bash
+# 1. Configuration (skip any file that already exists)
+cp .env.example .env                                  # Postgres credentials + host ports
+for d in server/services/*-service server/api-gateway client; do
+  [ -f "$d/.env" ] || cp "$d/.env.example" "$d/.env"
+done
+# Use the same JWT_SECRET, JWT_REFRESH_SECRET and INTERNAL_API_KEY in every service .env
+
+# 2. Build and start (each service applies its own migrations on start, in dependency order)
+docker compose up -d --build
+
+# 3. First run only: create the administrator account
+docker compose exec grading-service npm run seed
+```
+
+| URL | What |
+| :--- | :--- |
+| http://localhost:8080 | React client (nginx; proxies `/api` and `/ws` to the API gateway) |
+| http://localhost:5000/health | API gateway (nginx → Node app) + health of every service |
+| `localhost:5433` | PostgreSQL (for psql / GUI tools) |
+
+Useful commands:
+```bash
+docker compose ps                                   # status + health of every container
+docker compose logs -f grading-service              # follow one service
+docker compose up -d --build report-service         # rebuild + redeploy one service only
+docker compose down                                 # stop (data stays in the pgdata volume)
+```
+
+How the containers are configured:
+- **Build context**: each image is built from its own folder. `server/shared` (and `server/seed` for grading-service) is added as a named build context, and `.env` files are never copied into images.
+- **Configuration**: Compose loads each folder's `.env` through `env_file`. It then overrides the values that differ inside Docker: `DATABASE_URL` points at the `postgres` container, `*_SERVICE_URL` at the service containers, and `NODE_ENV=production`.
+- **Startup order**: a service starts only after the services that own the tables it references are healthy. identity → academic → registration / grading / complaint → withdrawal, and report-service last. The api-gateway app waits for all nine; its nginx waits for the app.
+- **HTTPS**: the stack is served over HTTP, so `COOKIE_SECURE=false` is set in the root `.env`. Set it to `true` behind HTTPS.
 
 ---
 

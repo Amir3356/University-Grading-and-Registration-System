@@ -1,8 +1,8 @@
 /**
- * Frees the configured PORT before starting the dev server.
+ * Frees the gateway PORT and every microservice port before starting dev.
  *
  * Prevents the common "Port 5000 is already in use" crash caused by a
- * previous nodemon/node instance that stayed alive after its terminal
+ * previous node instance that stayed alive after its terminal
  * was closed (orphaned process).
  *
  * Runs automatically via the "predev" npm script. Safe to run manually:
@@ -13,11 +13,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { SERVICES, servicePort } from '@ugs/shared/config/services.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../.env') });
+dotenv.config({ path: path.resolve(__dirname, '../.env'), quiet: true });
 
-const PORT = Number(process.env.PORT) || 5000;
+// nginx gateway, api-gateway Node app, then every service
+const PORTS = [5000, Number(process.env.API_GATEWAY_PORT) || 4000, ...Object.keys(SERVICES).map(servicePort)];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -56,7 +58,7 @@ function isAlive(pid) {
   }
 }
 
-async function main() {
+async function freePort(PORT) {
   if (await isPortFree(PORT)) return;
 
   if (process.platform === 'win32') {
@@ -101,7 +103,7 @@ async function main() {
 
   for (let attempt = 0; attempt < 20; attempt += 1) {
     if (await isPortFree(PORT)) {
-      console.log(`[predev] Port ${PORT} is free. Starting server...`);
+      console.log(`[predev] Port ${PORT} is free.`);
       return;
     }
     await sleep(100);
@@ -109,6 +111,10 @@ async function main() {
 
   console.error(`[predev] Could not free port ${PORT}. Stop the process manually and retry.`);
   process.exit(1);
+}
+
+async function main() {
+  for (const port of PORTS) await freePort(port);
 }
 
 main().catch((err) => {
