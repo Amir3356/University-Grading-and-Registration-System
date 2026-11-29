@@ -3,8 +3,9 @@ import { newId } from '@ugs/shared/utils/idGenerator.js';
 import { computeEnrollmentScore, roundTo2 } from '@ugs/shared/utils/gpaCalculator.js';
 import { getOfferingById } from './offeringRepository.js';
 import { ValidationError, NotFoundError } from '@ugs/shared/utils/errors.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
-export async function getActiveGradeScale() {
+async function getActiveGradeScaleFromDb() {
   const scaleRes = await query(`SELECT * FROM grade_scales WHERE is_active = true LIMIT 1`);
   if (scaleRes.rows.length === 0) return { id: 'gsc_0001', name: 'Standard Scale', entries: [] };
   const scale = scaleRes.rows[0];
@@ -27,7 +28,7 @@ export async function getActiveGradeScale() {
   };
 }
 
-export async function getAcademicPolicy() {
+async function getAcademicPolicyFromDb() {
   const res = await query(`SELECT * FROM academic_policies WHERE id = 1`);
   if (res.rows.length === 0) {
     return {
@@ -606,3 +607,13 @@ export async function getActiveEnrollmentIds(offeringId) {
   return res.rows;
 }
 
+
+/** Cached in Redis (grading). */
+export async function getActiveGradeScale() {
+  return cached('grading', 'grade-scale', () => getActiveGradeScaleFromDb());
+}
+
+/** Cached in Redis (grading). */
+export async function getAcademicPolicy() {
+  return cached('grading', 'academic-policy', () => getAcademicPolicyFromDb());
+}

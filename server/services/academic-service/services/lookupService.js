@@ -1,6 +1,7 @@
 import { query } from '@ugs/shared/config/database.js';
 import * as lookupRepo from '../repositories/lookupRepository.js';
-import { getCurrentSemester, ensureAcademicCalendarYears } from '../repositories/calendarRepository.js';
+import { getCurrentSemester, maintainCalendar } from '../repositories/calendarRepository.js';
+import { cached } from '@ugs/shared/cache/index.js';
 import { gradingService, withdrawalService, identityService } from '@ugs/shared/rpc/clients.js';
 
 // Owned by other services, fetched over internal RPC
@@ -9,21 +10,24 @@ const { listReasonCategories } = withdrawalService;
 
 
 export async function getLookups(user) {
-  await ensureAcademicCalendarYears();
-  const deptsRes = await query(`
+  await maintainCalendar();
+  // Academic-owned lists are cached (cleared on any academic change); data owned by other
+  // services comes from their own caches over RPC.
+  const rowsOf = (sql) => async () => (await query(sql)).rows;
+  const deptsRes = { rows: await cached('academic:lookups', 'base-departments', rowsOf(`
     SELECT d.*, d.head_teacher_id as "headTeacherId"
     FROM departments d
     ORDER BY d.name ASC
-  `);
-  const progsRes = await query(`SELECT * FROM programs WHERE status = 'active' ORDER BY name ASC`);
-  const yearsRes = await query(`SELECT * FROM academic_years ORDER BY start_date DESC`);
-  const semsRes = await query(`
+  `)) };
+  const progsRes = { rows: await cached('academic:lookups', 'base-programs', rowsOf(`SELECT * FROM programs WHERE status = 'active' ORDER BY name ASC`)) };
+  const yearsRes = { rows: await cached('academic:lookups', 'base-academic-years', rowsOf(`SELECT * FROM academic_years ORDER BY start_date DESC`)) };
+  const semsRes = { rows: await cached('academic:lookups', 'base-semesters', rowsOf(`
     SELECT s.*,
            json_build_object('id', ay.id, 'name', ay.name, 'startDate', ay.start_date, 'endDate', ay.end_date) as academic_year
     FROM semesters s
     JOIN academic_years ay ON ay.id = s.academic_year_id
     ORDER BY s.sort_order DESC
-  `);
+  `)) };
   const currentSemester = await getCurrentSemester();
   const scale = await getActiveGradeScale();
   const policy = await getAcademicPolicy();

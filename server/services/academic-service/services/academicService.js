@@ -6,6 +6,7 @@ import { query } from '@ugs/shared/config/database.js';
 import { newId } from '@ugs/shared/utils/idGenerator.js';
 import { ConflictError, NotFoundError, ValidationError, ForbiddenError } from '@ugs/shared/utils/errors.js';
 import { logAudit } from '@ugs/shared/utils/auditLogger.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
 // ----------------- Departments -----------------
 
@@ -20,7 +21,7 @@ export async function getDepartmentById(id) {
 }
 
 
-export async function createDepartment(data, _user) {
+async function createDepartmentUncached(data, _user) {
   if (!data.name?.trim()) throw new ValidationError('Department name is required.', { name: 'Name is required.' });
   let code = data.code?.trim().toUpperCase();
   if (!code) {
@@ -42,7 +43,7 @@ export async function createDepartment(data, _user) {
   return dept;
 }
 
-export async function updateDepartment(id, data, _user) {
+async function updateDepartmentUncached(id, data, _user) {
   const existing = await deptRepo.findById(id);
   if (!existing) throw new NotFoundError('Department');
 
@@ -56,7 +57,7 @@ export async function updateDepartment(id, data, _user) {
   return dept;
 }
 
-export async function deleteDepartment(id, _user) {
+async function deleteDepartmentUncached(id, _user) {
   const existing = await deptRepo.findById(id);
   if (!existing) throw new NotFoundError('Department');
 
@@ -85,7 +86,7 @@ export async function getProgramById(id, user = null) {
 }
 
 
-export async function createProgram(data, _user) {
+async function createProgramUncached(data, _user) {
   if (!data.name?.trim()) throw new ValidationError('Program name is required.', { name: 'Name is required.' });
   if (!data.code?.trim()) throw new ValidationError('Program code is required.', { code: 'Code is required.' });
   if (!data.departmentId) throw new ValidationError('Department is required.', { departmentId: 'Department is required.' });
@@ -103,14 +104,14 @@ export async function createProgram(data, _user) {
   return prog;
 }
 
-export async function updateProgram(id, data, _user) {
+async function updateProgramUncached(id, data, _user) {
   const prog = await progRepo.updateProgram(id, data);
   if (!prog) throw new NotFoundError('Program');
 
   return prog;
 }
 
-export async function deleteProgram(id, _user) {
+async function deleteProgramUncached(id, _user) {
   const hasStudents = await progRepo.hasStudents(id);
   if (hasStudents) {
     throw new ConflictError('Cannot delete program with registered students.');
@@ -299,7 +300,7 @@ export async function listAcademicCalendar() {
   return await calRepo.listAcademicCalendar();
 }
 
-export async function createAcademicYear(data, _user) {
+async function createAcademicYearUncached(data, _user) {
   if (!data.name?.trim()) throw new ValidationError('Academic year name is required.', { name: 'Name is required.' });
   if (!data.startDate || !data.endDate) throw new ValidationError('Dates are required.');
   if (data.endDate <= data.startDate) throw new ValidationError('End date must be after start date.');
@@ -315,14 +316,14 @@ export async function createAcademicYear(data, _user) {
   return year;
 }
 
-export async function updateAcademicYear(id, data, _user) {
+async function updateAcademicYearUncached(id, data, _user) {
   const year = await calRepo.updateAcademicYear(id, data);
   if (!year) throw new NotFoundError('Academic year');
 
   return year;
 }
 
-export async function createSemester(data, _user) {
+async function createSemesterUncached(data, _user) {
   if (!data.academicYearId) throw new ValidationError('Academic year is required.', { academicYearId: 'Required' });
   if (!data.term) throw new ValidationError('Term is required.', { term: 'Required' });
   if (!data.startDate || !data.endDate) throw new ValidationError('Dates are required.');
@@ -347,21 +348,21 @@ export async function createSemester(data, _user) {
   return sem;
 }
 
-export async function updateSemester(id, data, _user) {
+async function updateSemesterUncached(id, data, _user) {
   const sem = await calRepo.updateSemester(id, data);
   if (!sem) throw new NotFoundError('Semester');
 
   return sem;
 }
 
-export async function setCurrentSemester(id, _user) {
+async function setCurrentSemesterUncached(id, _user) {
   const target = await calRepo.setCurrentSemester(id);
   if (!target) throw new NotFoundError('Semester');
 
   return target;
 }
 
-export async function deleteSemester(id, _user) {
+async function deleteSemesterUncached(id, _user) {
   const sem = await calRepo.getSemesterById(id);
   if (!sem) throw new NotFoundError('Semester');
   if (sem.is_current) throw new ConflictError('Cannot delete the current active semester.');
@@ -371,4 +372,78 @@ export async function deleteSemester(id, _user) {
 
   await calRepo.deleteSemester(id);
   return { ok: true };
+}
+
+// ---- Cache invalidation: departments, programs or the calendar changed ----
+
+export async function createDepartment(...args) {
+  const result = await createDepartmentUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function updateDepartment(...args) {
+  const result = await updateDepartmentUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function deleteDepartment(...args) {
+  const result = await deleteDepartmentUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function createProgram(...args) {
+  const result = await createProgramUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function updateProgram(...args) {
+  const result = await updateProgramUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function deleteProgram(...args) {
+  const result = await deleteProgramUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function createAcademicYear(...args) {
+  const result = await createAcademicYearUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function updateAcademicYear(...args) {
+  const result = await updateAcademicYearUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function createSemester(...args) {
+  const result = await createSemesterUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function updateSemester(...args) {
+  const result = await updateSemesterUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function setCurrentSemester(...args) {
+  const result = await setCurrentSemesterUncached(...args);
+  await invalidate('academic');
+  return result;
+}
+
+export async function deleteSemester(...args) {
+  const result = await deleteSemesterUncached(...args);
+  await invalidate('academic');
+  return result;
 }

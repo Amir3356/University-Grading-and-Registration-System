@@ -1,8 +1,9 @@
 import { query, withTransaction } from '@ugs/shared/config/database.js';
 import { newId } from '@ugs/shared/utils/idGenerator.js';
 import { ConflictError, ValidationError } from '@ugs/shared/utils/errors.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
-export async function listReasonCategories() {
+async function listReasonCategoriesFromDb() {
   const res = await query(`SELECT * FROM withdrawal_reason_categories WHERE is_active = true ORDER BY label ASC`);
   return res.rows;
 }
@@ -486,4 +487,9 @@ export async function rejectWithdrawal(id, adminNotes, user) {
 
     return { ok: true, status: 'rejected' };
   });
+}
+
+/** Cached in Redis (withdrawal). Changed only by migrations, so it expires after an hour. */
+export async function listReasonCategories() {
+  return cached('withdrawal', 'reason-categories', () => listReasonCategoriesFromDb(), 3600);
 }

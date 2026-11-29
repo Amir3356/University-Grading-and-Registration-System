@@ -1,16 +1,28 @@
 import { query, withTransaction } from '@ugs/shared/config/database.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
 /**
  * Automatically increments and ensures academic years and semesters exist for each year
  * as calendar years arrive (e.g. 2026 First/Second, 2027 First/Second, etc.),
  * and marks past semesters as closed once their end date has passed.
  */
+/**
+ * Keeps the calendar up to date: closes ended semesters, creates upcoming academic
+ * years/semesters, and marks the current semester.
+ * @returns {Promise<boolean>} true if anything was changed
+ */
 export async function ensureAcademicCalendarYears() {
+  let changed = 0;
+  const run = async (...args) => {
+    const r = await query(...args);
+    changed += r.rowCount || 0;
+    return r;
+  };
   const currentYear = new Date().getFullYear();
   const targetYear = Math.max(currentYear + 5, 2035);
 
   // Automatically close semesters whose end_date has passed
-  await query(`
+  await run(`
     UPDATE semesters
     SET status = 'closed', is_current = false
     WHERE end_date < CURRENT_DATE AND status != 'closed'
@@ -22,7 +34,7 @@ export async function ensureAcademicCalendarYears() {
     const ayStart = `${year}-09-01`;
     const ayEnd = `${year + 1}-06-30`;
 
-    await query(
+    await run(
       `INSERT INTO academic_years (id, name, start_date, end_date, is_current)
        VALUES ($1, $2, $3, $4, false)
        ON CONFLICT (id) DO NOTHING`,
@@ -40,7 +52,7 @@ export async function ensureAcademicCalendarYears() {
     if (existingSem1.rows.length === 0) {
       const maxOrderRes = await query(`SELECT COALESCE(MAX(sort_order), 0) + 1 as next_order FROM semesters`);
       const sortOrder1 = maxOrderRes.rows[0].next_order;
-      await query(
+      await run(
         `INSERT INTO semesters (
            id, academic_year_id, term, name, sort_order, start_date, end_date,
            grade_submission_deadline, is_current, status
@@ -61,7 +73,7 @@ export async function ensureAcademicCalendarYears() {
     if (existingSem2.rows.length === 0) {
       const maxOrderRes = await query(`SELECT COALESCE(MAX(sort_order), 0) + 1 as next_order FROM semesters`);
       const sortOrder2 = maxOrderRes.rows[0].next_order;
-      await query(
+      await run(
         `INSERT INTO semesters (
            id, academic_year_id, term, name, sort_order, start_date, end_date,
            grade_submission_deadline, is_current, status
@@ -73,17 +85,18 @@ export async function ensureAcademicCalendarYears() {
   }
 
   // If no semester is marked current, activate the one whose dates include CURRENT_DATE
-  await query(`
+  await run(`
     UPDATE semesters
     SET is_current = true, status = 'active'
     WHERE CURRENT_DATE >= start_date AND CURRENT_DATE <= end_date
       AND status != 'closed'
       AND NOT EXISTS (SELECT 1 FROM semesters WHERE is_current = true)
   `);
+  return changed > 0;
 }
 
 export async function listAcademicCalendar() {
-  await ensureAcademicCalendarYears();
+  await maintainCalendar();
   const yearsRes = await query(`SELECT * FROM academic_years ORDER BY start_date DESC`);
   const semsRes = await query(`
     SELECT s.*,
@@ -147,7 +160,7 @@ export async function getSemesterById(id) {
   return res.rows[0] || null;
 }
 
-export async function getCurrentSemester() {
+async function getCurrentSemesterFromDb() {
   const res = await query(
     `SELECT s.*,
             json_build_object('id', ay.id, 'name', ay.name, 'startDate', ay.start_date, 'endDate', ay.end_date) as academic_year
@@ -258,4 +271,21 @@ export async function deleteSemester(id) {
 export async function hasOfferings(semesterId) {
   const res = await query(`SELECT count(*) as count FROM course_offerings WHERE semester_id = $1`, [semesterId]);
   return parseInt(res.rows[0]?.count || '0', 10) > 0;
+}
+
+/** Cached in Redis (academic). */
+export async function getCurrentSemester() {
+  return cached('academic', 'current-semester', () => getCurrentSemesterFromDb());
+}
+
+/**
+ * Runs ensureAcademicCalendarYears() at most once every 5 minutes (a Redis flag),
+ * instead of on every lookups/calendar request. Clears the academic cache if it
+ * changed anything (e.g. closed an ended semester or picked the current one).
+ */
+export async function maintainCalendar() {
+  return cached('academic', 'calendar-maintained', async () => {
+    if (await ensureAcademicCalendarYears()) await invalidate('academic');
+    return true;
+  }, 300);
 }

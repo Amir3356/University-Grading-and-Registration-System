@@ -1,8 +1,9 @@
 import { query, withTransaction } from '@ugs/shared/config/database.js';
 import { newId } from '@ugs/shared/utils/idGenerator.js';
 import { getActiveGradeScale, getAcademicPolicy } from './gradebookRepository.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
-export async function getUniversitySettings() {
+async function getUniversitySettingsFromDb() {
   const res = await query(`SELECT * FROM university_settings WHERE id = 1`);
   if (res.rows.length === 0) return null;
   const row = res.rows[0];
@@ -20,7 +21,7 @@ export async function getUniversitySettings() {
   };
 }
 
-export async function updateUniversitySettings({ name, shortName, motto, address, email, phone, website, registrarName, userId }) {
+async function updateUniversitySettingsUncached({ name, shortName, motto, address, email, phone, website, registrarName, userId }) {
   const res = await query(
     `INSERT INTO university_settings (
        id, name, short_name, motto, address, email, phone, website, registrar_name, updated_by, updated_at
@@ -70,7 +71,7 @@ export async function getGradingConfig() {
   };
 }
 
-export async function saveNewScaleVersion({ entries, userId }) {
+async function saveNewScaleVersionUncached({ entries, userId }) {
   return await withTransaction(async (client) => {
     // Unset active on previous scale
     await client.query(`UPDATE grade_scales SET is_active = false WHERE is_active = true`);
@@ -102,7 +103,7 @@ export async function saveNewScaleVersion({ entries, userId }) {
   });
 }
 
-export async function updateAcademicPolicy({
+async function updateAcademicPolicyUncached({
   passMark,
   approvalWorkflowEnabled,
   repeatPolicy,
@@ -186,3 +187,28 @@ export async function getBackupData() {
   };
 }
 
+
+/** Cached in Redis (grading). */
+export async function getUniversitySettings() {
+  return cached('grading', 'university-settings', () => getUniversitySettingsFromDb());
+}
+
+// ---- Cache invalidation: grading settings changed ----
+
+export async function updateUniversitySettings(...args) {
+  const result = await updateUniversitySettingsUncached(...args);
+  await invalidate('grading');
+  return result;
+}
+
+export async function saveNewScaleVersion(...args) {
+  const result = await saveNewScaleVersionUncached(...args);
+  await invalidate('grading');
+  return result;
+}
+
+export async function updateAcademicPolicy(...args) {
+  const result = await updateAcademicPolicyUncached(...args);
+  await invalidate('grading');
+  return result;
+}

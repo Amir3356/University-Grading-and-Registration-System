@@ -5,6 +5,7 @@ import { newId, generateTemporaryPassword } from '@ugs/shared/utils/idGenerator.
 import { hashPassword } from '@ugs/shared/utils/password.js';
 import { ValidationError, ConflictError, NotFoundError, ForbiddenError } from '@ugs/shared/utils/errors.js';
 import { logAudit } from '@ugs/shared/utils/auditLogger.js';
+import { cached, invalidate } from '@ugs/shared/cache/index.js';
 
 /**
  * A department head manages accounts in their department, plus accounts they
@@ -102,7 +103,7 @@ export async function getUserDetail(id, caller, { skipScopeCheck = false } = {})
   };
 }
 
-export async function createUser(data, caller) {
+async function createUserUncached(data, caller) {
   // Dept head restriction
   if (caller.roleId === 'dept_head') {
     if (!['student', 'teacher'].includes(data.roleId)) {
@@ -387,7 +388,7 @@ async function resolveProgramId(client, departmentId) {
   return anyProg.rows[0]?.id || 'prg_bsc_cs';
 }
 
-export async function updateUser(id, data, caller) {
+async function updateUserUncached(id, data, caller) {
   const oldDetail = await getUserDetail(id, caller, { skipScopeCheck: true });
   const user = await userRepo.findById(id);
   if (!user) throw new NotFoundError('User');
@@ -660,7 +661,7 @@ export async function updateUser(id, data, caller) {
   return updated;
 }
 
-export async function setUserStatus(id, { status, reason }, caller) {
+async function setUserStatusUncached(id, { status, reason }, caller) {
   if (caller.id === id) {
     throw new ConflictError('You cannot deactivate your own account.');
   }
@@ -712,7 +713,7 @@ export async function setUserStatus(id, { status, reason }, caller) {
   return { id, status: createdUser.status, reason: createdUser.reason };
 }
 
-export async function deleteUser(id, caller) {
+async function deleteUserUncached(id, caller) {
   if (caller?.id === id) {
     throw new ConflictError('You cannot delete your own account.');
   }
@@ -956,3 +957,28 @@ export async function getTeacherDetail(id, user = null) {
   return teacher;
 }
 
+// ---- Cache invalidation: accounts can create departments and change department heads shown in academic lookups ----
+
+export async function createUser(...args) {
+  const result = await createUserUncached(...args);
+  await invalidate('academic:lookups');
+  return result;
+}
+
+export async function updateUser(...args) {
+  const result = await updateUserUncached(...args);
+  await invalidate('academic:lookups');
+  return result;
+}
+
+export async function setUserStatus(...args) {
+  const result = await setUserStatusUncached(...args);
+  await invalidate('academic:lookups');
+  return result;
+}
+
+export async function deleteUser(...args) {
+  const result = await deleteUserUncached(...args);
+  await invalidate('academic:lookups');
+  return result;
+}

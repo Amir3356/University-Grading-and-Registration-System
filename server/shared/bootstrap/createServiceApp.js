@@ -15,13 +15,15 @@ import { errorHandler } from '../middleware/errorHandler.js';
 import { NotFoundError } from '../utils/errors.js';
 import { getPoolStatus } from '../config/database.js';
 import { createRpcRouter } from '../rpc/rpcServer.js';
+import { getOutboxRelayStatus } from '../events/outboxRelay.js';
+import { getCacheStatus } from '../cache/index.js';
 
 /**
  * @param {object} options
  * @param {string} options.name                 service name (from the registry)
  * @param {import('express').Router} options.apiRouter   mounted at /api/v1
  * @param {Record<string, Function>} [options.rpc]       functions published to other services
- * @param {(app: import('express').Express) => void} [options.configure]  extra routes (e.g. /internal/events)
+ * @param {(app: import('express').Express) => void} [options.configure]  extra routes, registered before the generic ones (e.g. a custom /health)
  */
 export function createServiceApp({ name, apiRouter, rpc = null, configure = null }) {
   const app = express();
@@ -44,11 +46,13 @@ export function createServiceApp({ name, apiRouter, rpc = null, configure = null
 
   app.use(sanitizeInputs);
 
-  app.get('/health', (req, res) => {
+  app.get('/health', async (req, res) => {
     res.status(200).json({
       service: name,
       status: 'healthy',
       pool: getPoolStatus(),
+      outbox: await getOutboxRelayStatus(), // events waiting for / delivered to Kafka
+      cache: getCacheStatus(), // Redis: connected, hits, misses
       timestamp: new Date().toISOString(),
     });
   });

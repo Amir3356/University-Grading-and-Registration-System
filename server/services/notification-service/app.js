@@ -1,20 +1,25 @@
 import { createServiceApp } from '@ugs/shared/bootstrap/createServiceApp.js';
+import { getPoolStatus } from '@ugs/shared/config/database.js';
+import { getOutboxRelayStatus } from '@ugs/shared/events/outboxRelay.js';
+import { getCacheStatus } from '@ugs/shared/cache/index.js';
 import apiRouter from './routes/index.js';
-import { requireInternalKey } from './middleware/index.js';
-import { broadcastEvent } from './config/websocket.js';
+import { getEventConsumerStatus } from './services/eventConsumer.js';
 
 const app = createServiceApp({
   name: 'notification',
   apiRouter,
   configure(app) {
-    // Event bus endpoint: other services publish real-time events here (see @ugs/shared/events/eventBus.js).
-    app.post('/internal/events', requireInternalKey, (req, res) => {
-      const { type, payload } = req.body || {};
-      if (!type || typeof type !== 'string') {
-        return res.status(422).json({ error: { kind: 'validation', message: 'Event "type" is required.' } });
-      }
-      broadcastEvent(type, payload || {});
-      res.status(202).json({ accepted: true });
+    // Health including the Kafka consumer (registered before the generic /health)
+    app.get('/health', async (req, res) => {
+      res.status(200).json({
+        service: 'notification',
+        status: 'healthy',
+        pool: getPoolStatus(),
+        kafkaConsumer: getEventConsumerStatus(),
+        outbox: await getOutboxRelayStatus(),
+        cache: getCacheStatus(),
+        timestamp: new Date().toISOString(),
+      });
     });
   },
 });

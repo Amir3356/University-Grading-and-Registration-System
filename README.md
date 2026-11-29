@@ -31,13 +31,20 @@ The backend is split into **nine independently deployable Node.js/Express micros
   :5001   :5002     :5003      :5004    :5005      :5006      :5007      :5008  :5009
    │        │         │          │        │          │       (WebSocket)   │      │
    │        └── internal RPC (POST /internal/rpc/:fn) ─┘          ▲          │      │
-   │                                                              │ events   │      │
-   │   every service ── event bus (POST /internal/events) ────────┘          │      │
+   │                                                              │ consume  │      │
+   │   every service ─► outbox_events ─► outbox relay ─► Apache Kafka ───────┘      │
+   │                   (same DB)         (per service)   topics ugs.<service>.events│
    ▼                                                                          ▼      ▼
 ┌────────────────────────────────────────────────────────────────────────┐
 │          PostgreSQL 16  (university_grading, shared database)          │
 │   each service migrates only the tables it owns                         │
 │   (migration history table: pgmigrations_<service>)                     │
+│   outbox_events: transactional outbox in front of Kafka                 │
+└────────────────────────────────────────────────────────────────────────┘
+        ▲ cache misses only
+┌───────┴────────────────────────────────────────────────────────────────┐
+│   Redis 7 (cache-aside, fail-open): grading scale, policy, settings,    │
+│   current semester, lookup lists, withdrawal reasons                    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -51,9 +58,11 @@ The backend is split into **nine independently deployable Node.js/Express micros
 | **grading-service** | 5004 | `/offerings`, `/assessments`, `/grade-submissions`, `/grading`, `/settings`, `/system` | `course_offerings`, `course_enrollments`, `assessments`, `assessment_scores`, `grade_scales`, `grade_scale_entries`, `final_grades`, `grade_submissions`, `grade_submission_reviews`, `department_assessment_templates`, `university_settings`, `academic_policies`, `policy_excluded_courses` |
 | **withdrawal-service** | 5005 | `/withdrawal-requests`, `/student/withdrawal-requests` | `withdrawal_reason_categories`, `withdrawal_requests`, `withdrawal_clearances` |
 | **complaint-service** | 5006 | `/complaints`, `/student/complaints`, `/teacher/complaints` | `complaints` |
-| **notification-service** | 5007 | `/notifications`, `/announcements`, WebSocket `/ws` | `notifications`, `announcements` |
+| **notification-service** | 5007 | `/notifications`, `/announcements`, WebSocket `/ws` | `notifications`, `announcements`, `outbox_events` |
 | **report-service** | 5008 | `/reports`, `/students/:id/transcript`, `/students/:id/performance`, `/teacher/*`, `/student/*` (workspaces) | none (read-only) |
 | **audit-service** | 5009 | `/audit` | `audit_logs` (+ immutability trigger) |
+| **Apache Kafka** (infrastructure) | 9092 (9094 from the host) | Event streaming: one topic per service, `ugs.<service>.events` | none (events retained 7 days) |
+| **Redis** (infrastructure) | 6379 (6381 from the host) | Cache for read-heavy reference data | none (cache only, no persistence) |
 
 ### How the services communicate
 - **API gateway = nginx + Node app** (`server/api-gateway/`):
@@ -62,7 +71,26 @@ The backend is split into **nine independently deployable Node.js/Express micros
   - A service that is down gets a JSON 503 within 5 s (`CONNECT_TIMEOUT_MS`). Slow responses are allowed up to 30 s (`PROXY_TIMEOUT_MS`).
   - Any `X-Internal-Key` header sent from outside is removed.
 - **Internal RPC**: when a service needs data owned by another (e.g. report-service needs the grade scale from grading-service), it calls `POST /internal/rpc/:fn` on the owner through `@ugs/shared/rpc/clients.js`. Each owner whitelists what it publishes in `routes/internalRoutes.js`. Errors keep their original status and `kind`.
-- **Event bus**: real-time events (`OFFERING_UPDATED`, `AUDIT_LOG_CREATED`, …) are published with `broadcastEvent()` from `@ugs/shared/events/eventBus.js`. They are sent to notification-service, which pushes them to every WebSocket client.
+- **Event streaming (Apache Kafka + transactional outbox)**: real-time events (`OFFERING_UPDATED`, `AUDIT_LOG_CREATED`, …) are recorded with `broadcastEvent()` from `@ugs/shared/events/eventBus.js`.
+  - **Outbox write:** each call inserts a row into the `outbox_events` table. Pass `{ client }` to make the event part of the caller's own transaction, so it is saved only if that transaction commits.
+  - **Outbox relay → Kafka:** every service runs a relay (`@ugs/shared/events/outboxRelay.js`, started by `startService`). It publishes that service's events, in order, to its Kafka topic `ugs.<service>.events`. A row is marked published only after Kafka acknowledges it (idempotent producer, `acks=all`). The relay wakes instantly on PostgreSQL `LISTEN/NOTIFY`, with a 2 s polling fallback.
+  - **Kafka down:** events stay in the outbox; the relay retries with backoff (up to 10 s) and sends the backlog as soon as Kafka is back. Nothing is lost.
+  - **Kafka → browsers:** notification-service consumes all topics as consumer group `notification-service` (`services/eventConsumer.js`) and pushes events over WebSocket. Delivery is at-least-once, so it drops duplicates by outbox id, and it skips events older than 1 hour as stale for a live UI. Committed offsets mean a restarted notification-service resumes where it stopped.
+  - **More consumers:** any new service (SMS, email, analytics) can consume the same topics with its own consumer group, without changing the producers. Kafka keeps events for 7 days, so they can be replayed.
+  - **Monitoring:** every service's `/health` shows its outbox backlog and Kafka failures; notification-service's also shows the consumer status.
+- **Caching (Redis, cache-aside)**: services cache read-heavy, rarely changing data with `cached()` from `@ugs/shared/cache/index.js`. Keys are `ugs:<namespace>:<name>`.
+  - **What is cached:**
+
+    | Owner | Cached data |
+    | :--- | :--- |
+    | grading-service | Active grade scale, academic policy, university settings. Report-service and academic-service reach these over RPC, so they benefit too. |
+    | academic-service | Current semester; departments, semesters, academic years and programs lookups |
+    | withdrawal-service | Reason categories |
+
+    academic-service also runs its calendar maintenance (closing ended semesters, creating future ones) at most every 5 minutes, using a Redis flag, instead of on every `/lookups` request.
+  - **Always fresh:** each service clears its own namespace whenever it changes that data (`invalidate()`). identity-service also clears academic's lookups when accounts change, because departments show their head teacher. The seed and demo-data reset clear everything. Every key also expires after 10 minutes (`CACHE_TTL_SECONDS`) as a safety net.
+  - **Fail-open:** if Redis is down or slow (500 ms limit), reads go straight to PostgreSQL. If an invalidation cannot reach Redis, that service bypasses the cache and retries in the background until the stale entries are removed, so outdated data is never served.
+  - Every service's `/health` shows cache status (connected, hits, misses).
 - **Internal security**: `/internal/*` endpoints require the `X-Internal-Key` header (`INTERNAL_API_KEY`) and are never proxied by the gateway.
 - **Shared database**: the 36-table schema has foreign keys across every domain, and many workflows run inside one ACID transaction (for example, a withdrawal approval that updates enrollments, grades and student status together). To keep those guarantees, all services use the same PostgreSQL database. Each service writes and migrates only its own tables. Splitting into one database per service is a possible next step, but it would need sagas in place of these transactions.
 - **Audit trail**: `logAudit()` (shared) writes to `audit_logs` inside the caller's own transaction, then publishes `AUDIT_LOG_CREATED`. audit-service serves the read side.
@@ -90,7 +118,7 @@ Every microservice keeps the same **Layered (N-Tier) pattern** the system has al
 
 ---
 
-### 2. Physical Directory Layout
+### Physical Directory Layout
 
 #### Backend Microservices (`server/`)
 ```
@@ -112,7 +140,8 @@ server/
 │   ├── config/                     # env.js, database.js (pg pool, withTransaction), services.js (registry)
 │   ├── middleware/                 # auth, authorize (CASL), validate, security, errorHandler, internalAuth
 │   ├── utils/                      # errors, jwt, password, idGenerator, gpaCalculator, response, auditLogger, auditWriter
-│   ├── events/eventBus.js          # broadcastEvent() → notification-service
+│   ├── cache/index.js              # Redis cache: cached(), invalidate(), fail-open
+│   ├── events/                     # eventBus.js (broadcastEvent → outbox), outboxRelay.js (outbox → Kafka), kafka.js (client, topics)
 │   ├── rpc/                        # rpcServer, rpcClient, clients (service-to-service calls)
 │   └── bootstrap/                  # createServiceApp(), startService()
 ├── services/
@@ -517,6 +546,11 @@ The system implements a rigid three-stage governance workflow to ensure academic
     - **All API calls** (`/api/*`): about 1000 requests per 15 minutes per IP.
   - Rejected requests get HTTP 429 with a `Retry-After` header and a JSON error body.
   - Counters live in nginx memory. Move them to Redis only if you run more than one gateway instance.
+- **Service-to-Service Security**:
+  - Internal endpoints (`/internal/rpc/:fn`) require the shared `X-Internal-Key` header (`INTERNAL_API_KEY`). Services refuse to start in production without it.
+  - Only the API gateway is published. The microservices and the api-gateway Node app are reachable only on the private Docker network.
+  - The gateway never routes `/internal/*`, and nginx plus the api-gateway both strip any `X-Internal-Key` header sent by a client.
+  - Each service publishes to other services only the functions listed in its `routes/internalRoutes.js`.
 - **Authorization Attribute Verification**:
   - Controller and repository checks enforce tenant/department boundaries. Teachers cannot inspect gradebooks of courses they do not instruct; Department Heads cannot approve submissions outside their department.
 
@@ -533,17 +567,26 @@ The system implements a rigid three-stage governance workflow to ensure academic
 - **Client Bundle Optimization**:
   - Route-level code splitting using `React.lazy()` and `Suspense` across all feature modules.
   - Initial vendor chunk separation ensures rapid first-contentful-paint (FCP).
+- **Server-Side Caching (Redis)**:
+  - Reference data read on almost every request (grade scale, academic policy, university settings, current semester, lookup lists) is served from Redis after the first read. In testing, the grading service answered 48 of 57 such reads from the cache.
+  - A warm `/lookups` request takes about 150 ms instead of about 1.2 s cold, mostly because calendar maintenance now runs at most every 5 minutes instead of on every request.
 - **Client-Side Reference Data Caching**:
   - `LookupsProvider` loads university reference data (departments, semesters, academic years, programs, grade scales, university branding) once upon authentication and caches it in memory, eliminating redundant network roundtrips.
 
 ---
 
 ### 2.3 Scalability & Concurrency
-- **Stateless Application Server**:
-  - The Express server maintains no in-memory session state; session identity is extracted entirely from the cryptographically validated JWT access tokens.
-  - The API tier can be horizontally scaled behind a load balancer (e.g., Nginx, AWS ALB) with sticky sessions or Redis pub/sub for WebSocket sync.
-- **Optimized WebSocket Event Broadcasting**:
-  - Non-blocking WebSocket broadcast engine fans out operational events to connected clients, enabling multiple concurrent users (e.g., teacher entering grades while department head monitors approvals) to maintain synchronized state without polling.
+- **Independently Scalable Microservices**:
+  - Each of the nine services is its own process and container, so a busy area (e.g. grading-service during grade submission week) can be scaled, redeployed or restarted without touching the others.
+  - Services keep no session state in memory; every request carries a JWT that each service validates itself.
+  - Each service has its own database connection pool (`DB_POOL_MAX`, default 10), sized so all nine stay under PostgreSQL's default `max_connections` (100).
+- **Scaling beyond one instance per service**: running several copies of the same service needs three changes:
+  - nginx rate-limit counters would have to move to a shared store such as Redis
+  - each notification-service copy would need its own Kafka consumer group (or a shared pub/sub) so every copy receives every event for its own WebSocket clients; producers and topics stay unchanged
+  - nginx's upstream would need to list or discover every gateway copy
+- **Event-Driven Real-Time Updates**:
+  - Services record events (`broadcastEvent()`) in the transactional outbox. Their relays stream them to Kafka, and notification-service consumes them and fans them out over WebSocket, so concurrent users (e.g. a teacher entering marks while the department head watches approvals) stay in sync without polling.
+  - Recording an event is a single local database insert, so a slow or unavailable notification-service never delays the request that triggered it.
 - **Cursor & Offset Pagination**:
   - Heavy listing endpoints (Complaints, Audit Logs, Users, GPA Rosters, Registrations) enforce pagination limits, preventing large memory allocations when database volume scales.
 
@@ -553,6 +596,12 @@ The system implements a rigid three-stage governance workflow to ensure academic
 - **ACID Transaction Management**:
   - Multi-step state changes executed inside `withTransaction(async (client) => { ... })` wrappers.
   - Automatic `ROLLBACK` on any unexpected failure or constraint violation, ensuring partial updates never corrupt database state.
+- **Consistency Across Microservices (shared database)**:
+  - All services use one PostgreSQL database, so foreign keys still protect relationships across service boundaries, and multi-table workflows (e.g. approving a withdrawal, publishing grades) still commit or roll back as one transaction.
+  - Each service writes and migrates only the tables it owns (its `migrations/` folder, history in `pgmigrations_<service>`).
+  - Cross-service calls are reads only (internal RPC). Writes always happen in the service that owns the data.
+  - Audit entries are written inside the caller's own transaction, so an action and its audit record are saved together or not at all.
+  - Startup migrations take a database lock and wait their turn, so services starting at the same time never run schema changes concurrently.
 - **Relational Integrity Rules**:
   - Strict Foreign Key constraints prevent orphan records (`ON DELETE CASCADE` for dependent sub-entities like assessment scores; `ON DELETE RESTRICT` or `ON DELETE SET NULL` for academic entities).
   - Check constraints ensure valid domains (e.g., `credit_hours BETWEEN 1 AND 6`, `duration_years BETWEEN 1 AND 7`, `marks >= 0`, `capacity BETWEEN 1 AND 500`).
@@ -575,6 +624,22 @@ The system implements a rigid three-stage governance workflow to ensure academic
     }
     ```
   - Graceful handling of PostgreSQL native error codes (`23505` unique violation, `23503` foreign key violation) preventing raw database stack trace leakage.
+- **Fault Isolation Between Services**:
+  - A failing or stopped service affects only its own features. The gateway answers its routes with a JSON `503` within 5 s (`CONNECT_TIMEOUT_MS`) while every other service keeps working. Slow but healthy responses are allowed up to 30 s.
+  - A service that depends on a stopped one over internal RPC (e.g. report-service on grading-service) returns a clean `503` instead of crashing.
+  - `GET /health` on the gateway reports each service and shows `degraded` when any is unreachable.
+- **No Lost Events (Kafka + Transactional Outbox)**:
+  - Events are stored in `outbox_events` before they are sent to Kafka. Tested failure cases:
+    - **Kafka stopped:** API requests still succeeded in about 0.1 s. Events waited in the outbox and reached a still-connected browser, in order, once Kafka was back. The relay published them within 1 s of Kafka being healthy; the consumer took about 20 s more while Kafka re-formed its consumer group.
+    - **notification-service stopped:** events went into Kafka, and on restart the consumer resumed from its committed offset and delivered them.
+  - Normal latency, from commit to Kafka, is about 14 ms.
+  - Events written with `{ client }` follow their transaction: kept on COMMIT, discarded on ROLLBACK. A failed event write is isolated by a savepoint and never aborts the business transaction.
+- **Cache Failures Never Break or Corrupt Data**:
+  - With Redis stopped, every endpoint kept working against PostgreSQL.
+  - With Redis frozen while a department was created, reads bypassed the cache and showed the new department. After Redis recovered, its old cached list was cleared before being used again.
+- **Self-Healing Containers**:
+  - Every container has a Docker health check and `restart: unless-stopped`, and dependent containers start only after the services they rely on are healthy.
+  - nginx re-resolves the api-gateway's address every 10 s, so a recreated container is picked up without restarting nginx.
 - **WebSocket Heartbeat & Reconnection**:
   - Server executes a 30-second ping/pong heartbeat interval to clean up stale/dead socket connections.
   - Client automatically detects socket drops and reconnects with exponential backoff.
@@ -616,7 +681,7 @@ The system database (`university_grading`) comprises **36 domain tables**:
 
 ## 4. Real-Time WebSocket Event Architecture
 
-The system coordinates real-time synchronization between clients via WebSocket (`/ws`). Any service publishes events through the shared event bus; notification-service delivers them to connected clients through the gateway:
+The system coordinates real-time synchronization between clients via WebSocket (`/ws`). Any service records events in the transactional outbox (`outbox_events`); its relay streams them to Kafka, and notification-service consumes them and delivers them to connected clients through the gateway:
 
 | Broadcast Event | Trigger Condition | Intended Client Reaction |
 | :--- | :--- | :--- |
@@ -638,9 +703,12 @@ The system coordinates real-time synchronization between clients via WebSocket (
 ## 5. Getting Started & Installation
 
 ### Prerequisites
-- **Node.js**: `v20.x` or higher
-- **PostgreSQL**: `v14.x` – `v16.x` running on local port `5432`
-- **Package Manager**: `npm`
+- **With Docker (recommended, see step 4)**: Docker Engine with Docker Compose v2. Nothing else is needed; Node.js, PostgreSQL and nginx run in containers.
+- **Without Docker (local development)**:
+  - **Node.js**: `v20.x` or higher (the Docker images use `v24`)
+  - **PostgreSQL**: `v14.x` – `v16.x` running on local port `5432`
+  - **Package Manager**: `npm` (the server is an npm workspace: one `npm install` covers every service)
+  - **Docker** is still needed for `npm run gateway`, which runs the nginx entry point
 
 ### 1. Database Setup
 Ensure PostgreSQL is active and create the database:
@@ -693,6 +761,11 @@ npm run seed       # Seeds roles, permissions, and primary Administrator (Amir)
 Migrations also install the reference data a new system needs:
 - **Default grading scale** (grading-service `016`): A = 90-100 (4.0) down to F = 0-49.99. It is installed only when no scale is active, so a scale an admin already saved is kept. Change it on the Grading Policies page.
 - **Withdrawal reason categories** (withdrawal-service `016`): personal or family, financial, medical, academic, work or employment, relocation or transfer, other. Existing categories are left untouched.
+
+Start Kafka (event streaming) and Redis (cache). Services run without them: events wait in the outbox until Kafka is available, and reads go to PostgreSQL while Redis is missing:
+```bash
+docker compose up -d kafka redis   # from the repository root; Kafka at 127.0.0.1:9094 (KAFKA_BROKERS), Redis at 127.0.0.1:6381 (REDIS_URL)
+```
 
 Start the backend:
 ```bash
@@ -749,6 +822,8 @@ docker compose exec grading-service npm run seed
 | http://localhost:8080 | React client (nginx; proxies `/api` and `/ws` to the API gateway) |
 | http://localhost:5000/health | API gateway (nginx → Node app) + health of every service |
 | `localhost:5433` | PostgreSQL (for psql / GUI tools) |
+| `localhost:9094` | Apache Kafka (for Kafka tools, or services run locally with `npm run dev`) |
+| `localhost:6381` | Redis cache (`redis-cli -p 6381`) |
 
 Useful commands:
 ```bash
@@ -788,7 +863,7 @@ While the platform provides comprehensive coverage across the academic lifecycle
     1. Administrators and Department Heads copy credentials directly from the user creation confirmation modal/dialog via the built-in copy action.
     2. Batch-provisioned accounts are exported to password-protected CSV or Excel rosters for physical or institutional distribution.
     3. Users must be manually notified to log in and change their password on their first session (`must_change_password = true`).
-- **Recommended Architectural Enhancement**: For future integration, an SMS Notification Service adapter should be introduced in `server/services/notificationService.js` and hooked into `server/services/userService.js` (`createUser` workflow), with environment variables configuring telecom API endpoints and SMS sender IDs.
+- **Recommended Architectural Enhancement**: For future integration, an SMS adapter should be added to notification-service (`server/services/notification-service/services/notificationService.js`) and triggered from identity-service's account-creation workflow (`server/services/identity-service/services/userService.js`, `createUser`), for example over the event bus, with environment variables configuring telecom API endpoints and SMS sender IDs.
 
 ### 7.2 Transactional Email Gateway (SMTP)
 - User institutional email addresses (`users.email`) are validated and stored for identification, communication, and lookup. However, direct outbound transactional SMTP dispatch (e.g., automated email notifications for grade publishing, account provisioning, or complaint responses) is not currently wired to an external mail relay; notifications are managed through the centralized in-app real-time notification center and WebSocket feeds.

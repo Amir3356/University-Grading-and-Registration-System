@@ -5,16 +5,21 @@
 import '../config/env.js';
 import { testConnection, closePool, getPoolStatus } from '../config/database.js';
 import { servicePort } from '../config/services.js';
+import { startOutboxRelay, stopOutboxRelay } from '../events/outboxRelay.js';
+import { closeCache } from '../cache/index.js';
 
 /**
  * @param {object} options
  * @param {string} options.name
  * @param {import('express').Express} options.app
  * @param {(server: import('http').Server) => void} [options.onListening]
+ * @param {() => (void|Promise<void>)} [options.onShutdown]  cleanup run before the pool is closed
  */
-export async function startService({ name, app, onListening = null }) {
+export async function startService({ name, app, onListening = null, onShutdown = null }) {
   const tag = `[${name}-service]`;
   const port = servicePort(name);
+  // Recorded as source_service on outbox events
+  process.env.UGS_SERVICE_NAME = name;
 
   try {
     const dbInfo = await testConnection();
@@ -40,9 +45,19 @@ export async function startService({ name, app, onListening = null }) {
 
   if (onListening) onListening(server);
 
+  // Relay this service's outbox events to Kafka (see events/outboxRelay.js)
+  startOutboxRelay(name);
+
   const shutdown = (signal) => {
     console.log(`${tag} Received ${signal}, shutting down...`);
     server.close(async () => {
+      try {
+        await stopOutboxRelay();
+        if (onShutdown) await onShutdown();
+        await closeCache();
+      } catch (err) {
+        console.error(`${tag} Shutdown hook failed:`, err.message);
+      }
       await closePool();
       process.exit(0);
     });

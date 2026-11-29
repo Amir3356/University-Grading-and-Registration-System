@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { pool, withTransaction } from '@ugs/shared/config/database.js';
+import { invalidateAll, closeCache } from '@ugs/shared/cache/index.js';
 
 // System Roles and Permissions
 const rolesData = [
@@ -180,6 +181,9 @@ export async function seedDatabase() {
     console.log('Preserved Admin credentials (usr_0001 / Amir) and cleared all other seed data.');
   });
 
+  // The data changed underneath every service: drop all cached values
+  await invalidateAll();
+
   console.log('--- Database seeding completed successfully! ---');
 }
 
@@ -188,10 +192,14 @@ export const runSeed = seedDatabase;
 // Run standalone if executed directly
 if (process.argv[1] && (process.argv[1].endsWith('seed/index.js') || process.argv[1].endsWith('seed.js'))) {
   seedDatabase()
-    .then(() => pool.end())
-    .catch((err) => {
+    .then(async () => {
+      await closeCache();
+      await pool.end();
+    })
+    .catch(async (err) => {
       console.error('Seeding error:', err);
-      pool.end();
+      await closeCache();
+      await pool.end();
       process.exit(1);
     });
 }

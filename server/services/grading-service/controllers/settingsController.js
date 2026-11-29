@@ -64,7 +64,7 @@ export async function backupSystem(req, res, next) {
 export async function resetDemoData(req, res, next) {
   try {
     const { runSeed } = await import('@ugs/seed');
-    await runSeed();
+    await runSeed(); // also clears the Redis cache
 
     sendSuccess(res, { ok: true, message: 'Database reseeded successfully.' });
   } catch (err) {
