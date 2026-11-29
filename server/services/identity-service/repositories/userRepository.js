@@ -104,7 +104,6 @@ export async function findByIdentifierOrUsername(role, identifier) {
            lower(u.username) = $1
            OR lower(u.email) = $1
            OR lower(concat(u.first_name, ' ', u.last_name)) = $1
-           OR ($1 IN ('admin', 'amir') AND u.id = 'usr_0001')
          )
        LIMIT 1`,
       [lowerId]
@@ -126,7 +125,6 @@ export async function findByIdentifierOrUsername(role, identifier) {
         OR lower(concat(u.first_name, ' teacher')) = $1
         OR lower(concat(u.first_name, ' ', u.last_name, ' teacher')) = $1
         OR (lower(u.first_name) = $1 AND u.role_id = 'teacher')
-        OR ($1 IN ('admin', 'amir') AND u.id = 'usr_0001')
      ORDER BY CASE
        WHEN lower(u.username) = $1 THEN 1
        WHEN lower(u.email) = $1 THEN 2

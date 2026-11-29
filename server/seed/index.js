@@ -53,28 +53,19 @@ const rolesData = [
   },
 ];
 
-// Admin Credentials
-const adminUsers = [
-  {
-    id: 'usr_0001',
-    roleId: 'admin',
-    username: 'Amir',
-    firstName: 'Amir',
-    lastName: 'Admin',
-    email: 'amir@university.edu',
-    phone: '+251 955 592 554',
-    status: 'active',
-    password: 'AEHJSS36',
-    mustChangePassword: false,
-    createdAt: '2024-06-01T00:00:00.000Z',
-    updatedAt: '2024-06-01T00:00:00.000Z',
-  },
-];
+// Admin credentials: the seed creates exactly one administrator account
+const ADMIN = {
+  username: 'AEHJSS',
+  password: 'AEHJSS36',
+};
+
+// Internal id of the seeded administrator (other records are reassigned to it)
+const ADMIN_ID = 'usr_0001';
 
 export async function seedDatabase() {
   console.log('--- Starting database seeding (Admin Credentials only) ---');
 
-  const defaultPasswordHash = await bcrypt.hash('AEHJSS36', 10);
+  const passwordHash = await bcrypt.hash(ADMIN.password, 10);
 
   await withTransaction(async (client) => {
     // 1. Roles & Permissions (required for user authentication and role assignments)
@@ -96,55 +87,37 @@ export async function seedDatabase() {
       }
     }
 
-    // 2. Admin Credentials
+    // 2. Admin account (username + password). The users table also requires a name and an
+    //    email, so neutral placeholders are stored; they can be changed on the Profile page.
     console.log('Seeding admin credentials...');
-    for (const u of adminUsers) {
-      const passwordHash = u.password
-        ? await bcrypt.hash(u.password, 10)
-        : defaultPasswordHash;
+    await client.query(
+      `INSERT INTO users (
+         id, role_id, username, first_name, last_name, email,
+         password_hash, must_change_password, status, is_seed
+       ) VALUES ($1, 'admin', $2, 'System', 'Administrator', $3, $4, false, 'active', true)
+       ON CONFLICT (id) DO UPDATE SET
+         role_id = 'admin',
+         username = EXCLUDED.username,
+         first_name = EXCLUDED.first_name,
+         last_name = EXCLUDED.last_name,
+         email = EXCLUDED.email,
+         phone = NULL,
+         password_hash = EXCLUDED.password_hash,
+         is_seed = true,
+         status = 'active'`,
+      [ADMIN_ID, ADMIN.username, `${ADMIN.username.toLowerCase()}@admin.local`, passwordHash]
+    );
 
-      await client.query(
-        `INSERT INTO users (
-           id, role_id, username, first_name, last_name, email, phone,
-           password_hash, must_change_password, status, is_seed, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true, $11, $12)
-         ON CONFLICT (id) DO UPDATE SET
-           role_id = EXCLUDED.role_id,
-           username = EXCLUDED.username,
-           first_name = EXCLUDED.first_name,
-           last_name = EXCLUDED.last_name,
-           email = EXCLUDED.email,
-           phone = EXCLUDED.phone,
-           password_hash = EXCLUDED.password_hash,
-           is_seed = true,
-           status = EXCLUDED.status`,
-        [
-          u.id,
-          u.roleId,
-          u.username,
-          u.firstName,
-          u.lastName,
-          u.email,
-          u.phone || null,
-          passwordHash,
-          u.mustChangePassword ?? false,
-          u.status || 'active',
-          u.createdAt || new Date(),
-          u.updatedAt || new Date(),
-        ]
-      );
-    }
-
-    // Reassign foreign key references to Amir (usr_0001)
-    await client.query(`UPDATE grade_scales SET created_by = 'usr_0001' WHERE created_by != 'usr_0001'`);
-    await client.query(`UPDATE registration_periods SET created_by = 'usr_0001' WHERE created_by != 'usr_0001'`);
-    await client.query(`UPDATE semester_registrations SET reviewed_by = 'usr_0001' WHERE reviewed_by IS NOT NULL AND reviewed_by != 'usr_0001'`);
-    await client.query(`UPDATE withdrawal_requests SET decided_by = 'usr_0001' WHERE decided_by IS NOT NULL AND decided_by != 'usr_0001'`);
-    await client.query(`UPDATE withdrawal_clearances SET cleared_by = 'usr_0001' WHERE cleared_by IS NOT NULL AND cleared_by != 'usr_0001'`);
-    await client.query(`UPDATE users SET created_by = 'usr_0001' WHERE created_by IS NOT NULL AND created_by != 'usr_0001'`);
-    await client.query(`UPDATE announcements SET author_id = 'usr_0001' WHERE author_id != 'usr_0001'`);
-    await client.query(`UPDATE university_settings SET updated_by = 'usr_0001' WHERE updated_by IS NOT NULL AND updated_by != 'usr_0001'`);
-    await client.query(`UPDATE academic_policies SET updated_by = 'usr_0001' WHERE updated_by IS NOT NULL AND updated_by != 'usr_0001'`);
+    // Reassign foreign key references to the seeded admin
+    await client.query(`UPDATE grade_scales SET created_by = '${ADMIN_ID}' WHERE created_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE registration_periods SET created_by = '${ADMIN_ID}' WHERE created_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE semester_registrations SET reviewed_by = '${ADMIN_ID}' WHERE reviewed_by IS NOT NULL AND reviewed_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE withdrawal_requests SET decided_by = '${ADMIN_ID}' WHERE decided_by IS NOT NULL AND decided_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE withdrawal_clearances SET cleared_by = '${ADMIN_ID}' WHERE cleared_by IS NOT NULL AND cleared_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE users SET created_by = '${ADMIN_ID}' WHERE created_by IS NOT NULL AND created_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE announcements SET author_id = '${ADMIN_ID}' WHERE author_id != '${ADMIN_ID}'`);
+    await client.query(`UPDATE university_settings SET updated_by = '${ADMIN_ID}' WHERE updated_by IS NOT NULL AND updated_by != '${ADMIN_ID}'`);
+    await client.query(`UPDATE academic_policies SET updated_by = '${ADMIN_ID}' WHERE updated_by IS NOT NULL AND updated_by != '${ADMIN_ID}'`);
 
     // Remove all operational seed data: grades, assessments, enrollments, courses, complaints, registrations
     console.log('Cleaning up operational seed data...');
@@ -174,11 +147,11 @@ export async function seedDatabase() {
     // Clean up notifications, announcements and refresh tokens for non-admin users
     await client.query('DELETE FROM notifications');
     await client.query('DELETE FROM announcements');
-    await client.query("DELETE FROM refresh_tokens WHERE user_id != 'usr_0001'");
+    await client.query(`DELETE FROM refresh_tokens WHERE user_id != '${ADMIN_ID}'`);
 
-    // Remove all users except Admin (Amir)
-    await client.query("DELETE FROM users WHERE id != 'usr_0001'");
-    console.log('Preserved Admin credentials (usr_0001 / Amir) and cleared all other seed data.');
+    // Remove all users except the seeded admin
+    await client.query(`DELETE FROM users WHERE id != '${ADMIN_ID}'`);
+    console.log(`Admin account ready (username ${ADMIN.username}); all other seed data cleared.`);
   });
 
   // The data changed underneath every service: drop all cached values

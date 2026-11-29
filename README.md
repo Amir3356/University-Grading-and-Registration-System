@@ -751,7 +751,7 @@ INTERNAL_API_KEY=change_me_to_a_long_random_string
 Run database migrations and seed the initial administrator:
 ```bash
 npm run migrate    # Runs each service's migrations in dependency order
-npm run seed       # Seeds roles, permissions, and primary Administrator (Amir)
+npm run seed       # Seeds roles, permissions, and the administrator account (AEHJSS)
 ```
 
 > **Upgrading a database created by the monolith?** Its tables already exist, so run
@@ -847,7 +847,7 @@ The database seed script initializes the primary Administrator account. Subseque
 
 | Role | Username | Identifier | Default Password | Permissions & Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **System Administrator** | `Amir` | `usr_0001` | `AEHJSS36` | Full system governance, policies, calendar, approvals, audit trail. |
+| **System Administrator** | `AEHJSS` | `usr_0001` | `AEHJSS36` | Full system governance, policies, calendar, approvals, audit trail. |
 
 ---
 
