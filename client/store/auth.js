@@ -64,5 +64,5 @@ export async function changePassword({ currentPassword, newPassword, confirmPass
     err.fieldErrors = { confirmPassword: 'Passwords do not match.' };
     throw err;
   }
-  return await changePasswordApi({ currentPassword, newPassword });
+  return await changePasswordApi({ currentPassword, newPassword, confirmPassword });
 }

@@ -47,6 +47,7 @@ router.post('/:id/scores/clear', requireRoles('admin', 'dept_head', 'teacher'), 
 router.get('/:id/grade-history', requireRoles('admin', 'dept_head', 'teacher'), gbCtrl.getGradeHistory);
 router.get('/:id/gradebook/export', requireRoles('admin', 'dept_head', 'teacher'), gbCtrl.exportGradebook);
 router.post('/:id/gradebook/import', requireRoles('admin', 'dept_head', 'teacher'), gbCtrl.importScores);
+router.get('/:id/enrollments/:enrollmentId/performance', requireRoles('admin', 'dept_head', 'teacher'), gbCtrl.getEnrollmentPerformance);
 router.get('/:id/performance', requireRoles('admin', 'dept_head', 'teacher'), gbCtrl.getOfferingPerformance);
 router.post('/:id/submit-grades', requireRoles('admin', 'dept_head', 'teacher'), subCtrl.submitGrades);
 

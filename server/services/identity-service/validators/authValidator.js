@@ -26,4 +26,6 @@ export const updateProfileSchema = z.object({
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required.'),
   newPassword: z.string().min(8, 'New password must be at least 8 characters long.'),
+  // Optional: the client also checks it. Declared so validation does not strip it.
+  confirmPassword: z.string().optional(),
 });

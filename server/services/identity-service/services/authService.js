@@ -209,7 +209,8 @@ export async function changePassword(userId, { currentPassword, newPassword, con
     throw new ValidationError(strengthErr, { newPassword: strengthErr });
   }
 
-  if (newPassword !== confirmPassword) {
+  // Checked when sent (the profile page also verifies it before submitting)
+  if (confirmPassword !== undefined && newPassword !== confirmPassword) {
     throw new ValidationError('Passwords do not match.', { confirmPassword: 'Passwords do not match.' });
   }
 

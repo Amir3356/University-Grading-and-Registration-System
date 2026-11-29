@@ -14,6 +14,77 @@ export async function getGradebook(offeringId, caller) {
   return await gbRepo.getGradebookData(offeringId);
 }
 
+/**
+ * One student's performance in one course offering (teacher "Student performance" page):
+ * marks per assessment against the class average, running standing and at-risk flag.
+ * Same access rule as the gradebook: teachers only for their own offerings.
+ */
+export async function getEnrollmentPerformance(offeringId, enrollmentId, caller) {
+  const gradebook = await getGradebook(offeringId, caller);
+  if (!gradebook) throw new NotFoundError('Course offering');
+
+  const row = gradebook.rows.find((r) => r.enrollmentId === enrollmentId);
+  const profile = await gbRepo.getEnrollmentProfile(offeringId, enrollmentId);
+  if (!row || !profile) throw new NotFoundError('Enrollment');
+
+  const policy = await gbRepo.getAcademicPolicy();
+  const averages = Object.fromEntries((gradebook.stats.assessmentAverages || []).map((a) => [a.assessmentId, a]));
+  const round2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
+
+  const assessments = gradebook.assessments.map((a) => {
+    const marks = row.marks?.[a.id];
+    const hasMarks = marks !== undefined && marks !== null;
+    const avg = averages[a.id];
+    return {
+      id: a.id,
+      name: a.name,
+      type: a.type,
+      weight: a.weight,
+      maxMarks: a.maxMarks,
+      dueDate: a.dueDate,
+      marks: hasMarks ? marks : null,
+      percent: hasMarks && a.maxMarks > 0 ? round2((marks / a.maxMarks) * 100) : null,
+      classAveragePercent: avg && avg.entered > 0 ? avg.averagePercent : null,
+    };
+  });
+
+  const withdrawn = row.enrollment?.status === 'withdrawn' || row.withdrawn;
+  const atRiskThreshold = (policy.passMark ?? 50) + (policy.atRiskMargin ?? 10);
+  const o = gradebook.offering;
+
+  return {
+    offering: {
+      id: o.id,
+      course: { code: o.course?.code, title: o.course?.title },
+      semester: { name: o.semester?.name },
+    },
+    student: {
+      id: profile.student_id,
+      name: `${profile.first_name} ${profile.last_name}`.trim(),
+      studentNumber: profile.student_number,
+      email: profile.email,
+      department: { id: profile.department_id, name: profile.department_name },
+      program: profile.program_name,
+      admissionYear: profile.admission_year,
+      yearOfStudy: profile.year_of_study,
+      user: { firstName: profile.first_name, lastName: profile.last_name },
+    },
+    enrollment: {
+      id: profile.enrollment_id,
+      status: withdrawn ? 'withdrawn' : profile.status,
+      isRepeat: profile.is_repeat,
+      enrolledAt: profile.enrolled_at,
+    },
+    assessments,
+    runningPercent: row.runningPercent,
+    classAverage: gradebook.stats.runningAverage,
+    total: row.total,
+    complete: row.complete,
+    letter: row.letter,
+    atRisk: !withdrawn && row.runningPercent != null && row.runningPercent < atRiskThreshold,
+  };
+}
+
 export async function saveScores(offeringId, { changes, reason }, caller) {
   const gradebook = await gbRepo.getGradebookData(offeringId);
   if (!gradebook) throw new NotFoundError('Course offering');

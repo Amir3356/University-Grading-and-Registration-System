@@ -30,9 +30,9 @@ export async function listMyStudents(params = {}) {
   return items;
 }
 
+// One student's performance in one of the teacher's courses
 export async function getStudentPerformance(offeringId, enrollmentId) {
-  const target = enrollmentId || offeringId;
-  return await api.get(`/students/${target}/performance`);
+  return await api.get(`/offerings/${offeringId}/enrollments/${enrollmentId}/performance`);
 }
 
 // Backward-compatible named aliases

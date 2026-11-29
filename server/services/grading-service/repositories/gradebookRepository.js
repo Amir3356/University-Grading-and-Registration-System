@@ -617,3 +617,22 @@ export async function getActiveGradeScale() {
 export async function getAcademicPolicy() {
   return cached('grading', 'academic-policy', () => getAcademicPolicyFromDb());
 }
+
+/** Student and enrollment details for the teacher's per-student performance page. */
+export async function getEnrollmentProfile(offeringId, enrollmentId) {
+  const res = await query(
+    `SELECT ce.id AS enrollment_id, ce.status, ce.is_repeat, ce.enrolled_at,
+            s.id AS student_id, s.student_number, s.admission_year, s.year_of_study,
+            u.first_name, u.last_name, u.email,
+            d.id AS department_id, d.name AS department_name,
+            p.name AS program_name
+       FROM course_enrollments ce
+       JOIN students s ON s.id = ce.student_id
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN departments d ON d.id = s.department_id
+       LEFT JOIN programs p ON p.id = s.program_id
+      WHERE ce.id = $1 AND ce.offering_id = $2`,
+    [enrollmentId, offeringId]
+  );
+  return res.rows[0] || null;
+}

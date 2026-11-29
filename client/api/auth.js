@@ -28,8 +28,8 @@ export async function updateProfile(data) {
   return await api.put('/auth/profile', data);
 }
 
-export async function changePassword({ currentPassword, newPassword }) {
-  return await api.put('/auth/password', { currentPassword, newPassword });
+export async function changePassword({ currentPassword, newPassword, confirmPassword }) {
+  return await api.put('/auth/password', { currentPassword, newPassword, confirmPassword });
 }
 
 export async function refreshAccessToken(refreshToken) {

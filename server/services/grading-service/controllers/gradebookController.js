@@ -2,6 +2,15 @@ import * as gbService from '../services/gradebookService.js';
 import { broadcastEvent } from '@ugs/shared/events/eventBus.js';
 import { sendSuccess } from '@ugs/shared/utils/response.js';
 
+export async function getEnrollmentPerformance(req, res, next) {
+  try {
+    const data = await gbService.getEnrollmentPerformance(req.params.id, req.params.enrollmentId, req.user);
+    sendSuccess(res, data);
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function getGradebook(req, res, next) {
   try {
     const gradebook = await gbService.getGradebook(req.params.id, req.user);
